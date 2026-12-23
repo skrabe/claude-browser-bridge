@@ -416,8 +416,8 @@
     return field || paints.size >= 3 || /colou?r|swatch/i.test(element.getAttribute('class') || '') ? `color ${paint}${paint[0] === '#' ? ' ' + wordOf(paint) : ''}` : '';
   };
 
-  let cache;
   const newCache = () => ({ names: new Map(), rows: new Map(), rowLabels: new Map(), arounds: new Map(), heads: new Map(), repeats: new Map(), busy: new Set() });
+  let cache = newCache();
   const nameOf = (element, role) => {
     let name = cache.names.get(element);
     if (name !== undefined) return name;

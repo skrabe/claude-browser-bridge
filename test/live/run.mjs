@@ -114,7 +114,7 @@ const lane = async number => {
   agent.end();
   await browser.close();
 };
-await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, (_, number) => lane(index + number)));
+await Promise.all(Array.from({ length: Math.min(+(argument('lanes') || 3), jobs.length) }, (_, number) => lane(index + number)));
 console.log(`${passed} passed, ${failed} failed`);
 server.close();
 process.exit(failed ? 1 : 0);

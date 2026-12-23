@@ -705,7 +705,7 @@ const followPopup = async (urls, before, since) => {
 const STILL_EMPTY = /fill (in|out)|required|missing|please (enter|select|choose)|^(enter|select|choose) |must (enter|select|choose)|can.?t be (empty|blank)|pflichtfeld|ausfüllen|bitte (geben|wählen|füllen)|obligatoire|obligatori|veuillez|verplicht/i;
 const WRONG = /\bvalid\b|invalid|incorrect|wrong|not valid|not found|no (match|result)|format|ungültig|nicht gefunden|unknown|too (long|short)/i;
 const newProblems = async (before, context) => {
-  const now = (await page().hands('problems')).filter(problem => !before.has(problem));
+  const now = (await page().hands('problems', before.fields || undefined)).filter(problem => !before.has(problem));
   if (!now.length) return;
   if (/^(type|select|check|form|upload)$/.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + unmarked(now.join('; ')));
   throw new Surprise('the page reported a problem: ' + unmarked(now.join('; ')));
@@ -1277,7 +1277,7 @@ const selectFrom = async (id, wanted, context) => {
     let option = null;
     const search = async rounds => {
       for (let round = 0; round < rounds && !option; round++) {
-        option = await page().handsOn(id, 'option', each, id);
+        option = await page().handsOn(id, 'option', each, id, round < rounds - 1);
         if (option) break;
         if (round === 2) await page().learn();
         await wait(80);
@@ -1292,8 +1292,13 @@ const selectFrom = async (id, wanted, context) => {
       await page().type(String(each));
       await search(16);
     }
+    if (!option && !(await page().handsOn(id, 'optionNames', id)).length) {
+      await pressSafely(id, context);
+      await search(12);
+    }
     if (!option) throw new Surprise(`opened ${id} but no option "${each}" showed up. Options now: ${(await page().handsOn(id, 'optionNames', id)).join(' | ') || 'none'}`);
     if (option.many) throw new Surprise(`several options match "${each}":\n${option.many.join('\n')}`);
+    if (option.twins > 1) context.log.push(`${option.twins} options read alike for "${each}", so the first was taken: check that it is the right one`);
     start = await page().run('pageReader.mutations()');
     for (let attempt = 0; ; attempt++) {
       try {
@@ -1421,6 +1426,7 @@ const markCode = async (id, spotIn) => {
   const text = await copied();
   if (text !== whole.slice(from, to)) throw new Surprise(`the editor selected ${J(text.slice(0, 80))} instead of ${J(whole.slice(from, to).slice(0, 80))}. Nothing was typed; type the whole text into ${id} instead`);
 };
+const bare = text => String(text ?? '').replace(/[^\p{L}\p{N}]+/gu, '');
 const typeInEditor = async (id, kind, step, text, context) => {
   const squash = value => String(value ?? '').replace(/\s+/g, '');
   if (!step.here) {
@@ -1433,6 +1439,12 @@ const typeInEditor = async (id, kind, step, text, context) => {
   if (text === '') return page().chord('Delete');
   const changes = await page().handsOn(id, 'changes');
   const shown = kind === 'code' ? await page().handsOn(id, 'editorText', id) : '';
+  const stays = kind === 'code' && !step.here && !step.append ? shown.split('\n').map(bare).filter(line => line.length > 3 && !bare(text).includes(line)) : [];
+  const modal = 'Control+A does not select everything in this editor (Vim keys?)';
+  if (stays.length > 1) {
+    const chosen = bare((await page().handsOn(id, 'handOver', 'copy')).text);
+    if (chosen && !stays.some((line, index) => index && chosen.includes(line))) throw new Surprise(`${modal}, so typing would leave the old text in place. Nothing was typed. Empty it with the editor's own keys first, then type with append:true`);
+  }
   const { taken, changed } = kind === 'rich' ? await pasteOnce(id, text, !squash(await page().handsOn(id, 'editorText', id))) : await page().handsOn(id, 'handOver', 'paste', text);
   if (!taken) await page().paste(text);
   await page().handsOn(id, 'quietAfter', changes);
@@ -1450,6 +1462,10 @@ const typeInEditor = async (id, kind, step, text, context) => {
   }
   await page().handsOn(id, 'bless', id).catch(() => {});
   if (kind === 'code' && step.here) return;
+  if (stays.length > 1) {
+    const left = bare(await page().handsOn(id, 'editorText', id));
+    if (stays.filter(line => left.includes(line)).length > stays.length / 2) throw Object.assign(new Surprise(`${modal}: the text went in, but the old text is still there beside it. Empty it with the editor's own keys, then type with append:true`), { delivered: true });
+  }
   const now = kind === 'code' ? await readCode(id) : await page().handsOn(id, 'editorText', id);
   if (kind === 'code') await page().chord('Control+End');
   if (taken && !squash(now) && !(await fixedNote(id))) return void context.log.push(`the page took the text from ${id} and put it where its own cursor is`);
@@ -1478,6 +1494,16 @@ const cellByCell = async rows => {
       } else await page().chord('ArrowDown');
     }
   }
+};
+const pasteBlock = async (held, text, context) => {
+  if (!/[\t\n]/.test(text)) return false;
+  const editor = await page().handsOn(held, 'editorOf', held);
+  if (editor && (editor !== 'rich' || !text.includes('\t'))) return false;
+  const { taken, changed } = await pasteOnce(held, text, editor === 'rich');
+  if (!taken) return false;
+  if (!changed) throw Object.assign(new Surprise(UNSEEN), { delivered: true });
+  context.log.push('pasted at the cursor');
+  return true;
 };
 const typeInCell = async (cell, step, context) => {
   const text = String(step.text);
@@ -1639,7 +1665,7 @@ const typeInto = async (id, step, context) => {
   if (editor === 'code' || (editor === 'rich' && text.includes('\n'))) {
     if (editor === 'rich' && !step.append) await pressSafely(id, context);
     return typeInEditor(id, editor, step, text, context).catch(async error => {
-      if (!(error instanceof Surprise) || step.append) throw error;
+      if (!(error instanceof Surprise) || step.append || error.delivered) throw error;
       await wait(400);
       return typeInEditor(id, editor, step, text, context);
     });
@@ -1694,6 +1720,12 @@ const typeInto = async (id, step, context) => {
   }
   await page().handsOn(id, 'bless', id).catch(() => {});
   if (now.whole || now.gone) return;
+  if (now.masked && !step.append) {
+    await page().handsOn(id, 'focus', id);
+    await page().chord('Control+a');
+    await page().chord('Delete');
+    throw new Surprise(`${id} was given "${text.slice(0, 60)}", but the field wants its parts typed one by one and made "${now.value}" of it. Choose the day in its calendar, or type each part on its own`);
+  }
   if (!now.value) throw new Surprise(`${id} stayed empty after typing "${text.slice(0, 60)}"`);
   if (!(await page().handsOn(id, 'isText', id).catch(() => true))) {
     const options = await page().handsOn(id, 'optionNames', id).catch(() => []);
@@ -1857,6 +1889,7 @@ const one = async (step, context) => {
   await popupOver(context);
   if (page() && !/^(goto|tab|tabs|back|wait|handoff|learn|repeat)$/.test(kind)) await page().ready(3000);
   if (step.page || step.dialog) await expected(step);
+  if (kind === 'read' && /^(body|html|:root)$/.test(step.on?.css) && Object.keys(step.on).length === 1 && !(await pickAnywhere(step.on).catch(() => null))?.id) return note(context, step.as || 'body', cutAt(unmarked(await page().hands('pageText')), step.max || 6000, 'set max, or read a part of it with on'));
   if (kind === 'read' && /^(body|html|page|document)$/.test(step.on)) step = { ...step, on: { role: 'body' } };
   if (/^(read|scroll)$/.test(kind) && /^(main|nav|header|footer|aside|dialog|form|table|grid|treegrid|toolbar|menu|listbox)$/.test(step.on)) step = { ...step, on: { role: step.on } };
   const parts = ['which', 'near', 'in', 'is', 'role'].filter(part => step[part] != null && !(kind === 'mark' && part === 'which'));
@@ -1925,13 +1958,7 @@ const one = async (step, context) => {
       return void context.log.push('no field had the cursor, so the keys went to the page, for its drawing');
     }
     if (!held) throw new Surprise('no field has the cursor, so say which one in "on"');
-    if (/[\t\n]/.test(String(step.text)) && !step.append && !(await page().handsOn(held, 'editorOf', held))) {
-      const { taken, changed } = await pasteOnce(held, String(step.text));
-      if (taken) {
-        if (!changed) throw Object.assign(new Surprise(UNSEEN), { delivered: true });
-        return void context.log.push('pasted at the cursor');
-      }
-    }
+    if (!step.append && (await pasteBlock(held, String(step.text), context))) return;
     const chosen = allChosen || (await page().handsOn(held, 'chosen', held).catch(() => ''));
     const editor = await page().handsOn(held, 'editorOf', held);
     const here = step.append == null && (chosen ? editor === 'code' : page().caret === 'placed' || (page().caret === 'kept' && editor === 'rich'));
@@ -2017,12 +2044,14 @@ const one = async (step, context) => {
       await page().drag(id, { from: grip, path: step.by && (Array.isArray(step.by[0]) ? step.by : [step.by]), aim: onto && (await page().dropAim(id, onto, step.at)) });
       await page().handsOn(id, 'quietAfter', mutations).catch(() => {});
       const same = async () => stood === (await page().handsOn(id, 'standing', id).catch(() => null)) && heavy === (await weigh());
-      let back = !drawn && !made && !!stood && (await same());
+      const board = made && !!stood && !/^0\|/.test(heavy);
+      let back = !drawn && (!made || board) && !!stood && (await same());
       for (let round = 0; back && round < 6; round++) {
         await wait(110);
         back = await same();
       }
-      if (back) {
+      if (back && board) context.log.push(`dragged ${id} onto ${onto}, but nothing was added or moved there`);
+      else if (back) {
         if (context.left) throw Object.assign(new Surprise(`dragged ${id}, but the page put it back: nothing moved`), { delivered: true });
         context.log.push(`dragged ${id}, but the page put it back: nothing moved`);
       }
@@ -2036,12 +2065,17 @@ const one = async (step, context) => {
     if (state && state.on === (step.to !== false)) return keep(context, met && { ...met, kind: 'check', to: state.on });
   }
   const bad = new Set(context.left ? await page().hands('problems') : []);
+  bad.fields = context.left ? await page().hands('fieldCounts').catch(() => null) : null;
   if (kind === 'select') {
     const chosen = extra => [].concat(step.text).forEach(text => keep(context, met && { ...met, kind: 'select', text: keptText(met, text), ...extra }));
     try {
       await selectFrom(id, step.text, context);
       chosen();
     } catch (error) {
+      if (step.maybe && /^opened \S+ but no option|^no option /.test(error.message)) {
+        if (await page().handsOn(id, 'isOpen', id).catch(() => false)) await page().chord('Escape');
+        return void context.log.push(`skipped: ${error.message}`);
+      }
       if (!/does not show it$/.test(error.message)) throw error;
       chosen({ unseen: true });
       if (!step.unseen) throw error;
@@ -2059,6 +2093,8 @@ const one = async (step, context) => {
       await wait(60);
       const cell = await page().handsOn(id, 'gridCell', true).catch(() => null);
       if (cell) return typeInCell(cell, step, context);
+      const held = String(step.text).includes('\t') && (await page().hands('holder'));
+      if (held && (await pasteBlock(held, String(step.text), context))) return;
     }
     await typeInto(id, step, context);
     const kept = !step.enter && String(step.text).trim() && (await page().handsOn(id, 'typedOk', id, '').catch(() => null));
@@ -2166,7 +2202,7 @@ const act = async (kind, id, step, context, bad, met) => {
   }
   if ((await page().handsOn(id, 'born', id).catch(() => -1)) !== born) after.changed = true;
   await page().handsOn(id, 'bless', id).catch(() => {});
-  if (kind === 'click' && !after.moved && !after.changed && start.shown > 0) after.changed = (await page().handsOn(id, 'shownCount').catch(() => start.shown)) !== start.shown;
+  if (kind === 'click' && !after.moved && !after.changed && start.shown !== -1) after.changed = (await page().handsOn(id, 'shownCount').catch(() => start.shown)) !== start.shown;
   if (!after.moved && !after.changed) after.changed = (await page().handsOn(id, 'activity', id).catch(() => start.activity)) !== start.activity;
   if (kind === 'click' && !after.moved && !after.changed) after.changed = await page().handsOn(id, 'tookCursor', id).catch(() => false);
   if (kind === 'click' && !after.moved && !after.windows.length) {
@@ -2226,7 +2262,7 @@ const act = async (kind, id, step, context, bad, met) => {
     }
   }
   if (context.left) {
-    const now = (await page().hands('problems')).filter(problem => !bad.has(problem));
+    const now = (await page().hands('problems', bad.fields || undefined)).filter(problem => !bad.has(problem));
     const expected = now.length > 0 && missing && (await page().hands('sees', missing).catch(() => false));
     const entry = now.length && kind === 'click' && (await page().handsOn(id, 'isEntry', id).catch(() => false));
     if (now.length && !after.moved && (entry || expected || /^(type|select|check|form|upload)$/.test(context.next?.do))) context.log.push('the page now asks: ' + unmarked(now.join('; ')));
@@ -2732,6 +2768,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   here().marks = context.marks;
   let head;
   let plain = false;
+  let asked = false;
   try {
     await steps(list, context);
     head = `Plan finished, ${context.count.done} steps.`;
@@ -2753,14 +2790,15 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
     if (trouble) head = `${start}. ${explain({ trouble, doubt, proof, fields, half, last })}${rest.length ? ` (${rest.length} later steps are kept.)` : ''}`;
     else if (doubt || held) head = `${start}${rest.length ? ` (${rest.length} later steps are kept.)` : ''}`;
     else head = `${start}\n${context.count.done ? 'Everything before it ran. ' : ''}${delivered ? 'That click did reach the page, so resume will not repeat it. ' : refused ? 'Resume goes on without asking them again. ' : ''}${step?.do === 'form' ? 'The form step remembers its answers. ' : ''}To carry on from here: act {resume:"retry", steps:[${error.choices ? 'the same step on the right one' : 'what clears the problem'}]}${later}.`;
-    if (/dialog is open|blocks it until answered/.test(error.message)) return [{ type: 'text', text: head + '\nAnswer it with the dialog tool.' }];
+    asked = /dialog is open|blocks it until answered/.test(error.message);
+    if (asked) head += '\nAnswer it with the dialog tool.';
   }
   const { begun: files } = page() ? await link.call('begunDownloads', { tabId: page().tabId }).catch(() => ({ begun: [] })) : { begun: [] };
   context.log.push(...(await landed(files)));
   if (context.sent.size && !dev.active(page())) context.log.push('sent: ' + [...context.sent].map(([line, count]) => line + (count > 1 ? ` x${count}` : '')).join(', '));
   if (context.log.length) head += '\nNotes: ' + context.log.join('; ');
   if (Object.keys(context.notes).length) head += '\nRead:\n' + Object.entries(fitted(context.notes)).map(([key, value]) => `- ${key}: ${Array.isArray(value) ? '\n' + value.map(each => '   * ' + inset(each, '     ')).join('\n') : inset(value === '' ? '(empty)' : value, '  ')}`).join('\n');
-  if (plain || !page()) return [{ type: 'text', text: head }, ...context.images];
+  if (plain || asked || !page()) return [{ type: 'text', text: head }, ...context.images];
   try {
     const content = [...(await show(await picture({ see: see || context.touched.has('pdf'), touched: context.touched }), head)), ...context.images];
     const { url } = view();
@@ -3054,8 +3092,8 @@ const execute = async (name, args) => {
   if (first?.do === 'goto' && first.url) {
     ownPage(first.url);
     address(first.url);
-    lane.tab = await adopt(await newTab());
   }
+  if ((first?.do === 'goto' && first.url) || (first?.do === 'tabs' && first.urls)) lane.tab = await adopt(await newTab());
   if (name !== 'open' && !lane.tab && !pageless) throw new Error([...lines, 'open a page first'].filter(Boolean).join('\n'));
   if (name !== 'open') await page()?.wake();
   let content;

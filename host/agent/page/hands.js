@@ -787,6 +787,10 @@
     if (LISTED.test(target.role)) {
       const offered = list.filter(item => offers().some(popup => T.composedContains(popup, item.element)));
       if (offered.length) list = offered;
+      const focused = deepActive();
+      const held = openers().filter(opener => opener === focused || T.composedContains(opener, focused)).flatMap(popupsOf);
+      const own = list.filter(item => held.some(popup => T.composedContains(popup, item.element)));
+      if (own.length) list = own;
     }
     if (list.length < 2 || target.which != null) return list;
     const seen = list.filter(item => inSight(item.element));
@@ -934,7 +938,12 @@
   const apart = () => window.frameElement === null && window.parent !== window;
   const weight = id => `${alive(id).querySelectorAll('*').length}|${(alive(id).textContent || '').length}`;
   const frameBusy = () => (apart() && innerWidth * innerHeight > 60000 ? (blank() ? 'an empty frame' : busyWith()) : '');
-  const holdsFrames = id => [...(alive(id).matches('body,main,[role=main],section,div,article') ? alive(id).querySelectorAll('iframe') : [])].some(frame => !sameOriginDocument(frame) && frame.offsetWidth * frame.offsetHeight > 60000 && visible(frame));
+  const holdsFrames = id => {
+    const root = alive(id);
+    const apartFrames = within => [...within.querySelectorAll('iframe')].filter(frame => !sameOriginDocument(frame) && frame.offsetWidth * frame.offsetHeight > 60000 && visible(frame));
+    if (root.tagName === 'IFRAME') return apartFrames(document).length === 1 && apartFrames(document)[0] === root;
+    return root.matches('body,main,[role=main],section,div,article') && apartFrames(root).length > 0;
+  };
   const frameText = (max, links) => (apart() && innerWidth * innerHeight > 60000 ? clip(laidOut(document.body, links), max) : null);
   const frameWords = () => (apart() ? pageText() : null);
   const blank = () => {
@@ -1071,8 +1080,17 @@
   };
   const TROUBLE = /error|problem|fail|invalid|incorrect|wrong|required|must |cannot|can.t|could ?n.t|unable|denied|missing|please|not (found|allowed|valid|available|saved)|already (exists|in use|taken)|too (long|short|many|large)|expired|enter a|select a|choose a|fehler|ungültig|pflichtfeld|bitte (geben|wählen|füllen)|erreur|obligatoire|veuillez|errore|obbligatori|obligatorio|selecciona|verplicht/i;
   const FAILED = /error|danger|invalid|fail|critical/i;
-  const problems = () => {
+  const ASKED = 'input:not([type=hidden]),select,textarea,[role=textbox],[role=combobox],[role=spinbutton]';
+  const fieldCounts = () => {
+    const counts = {};
+    for (const element of document.querySelectorAll(ASKED)) if (visible(element)) counts[nameOf(element, roleOf(element))] = (counts[nameOf(element, roleOf(element))] || 0) + 1;
+    return counts;
+  };
+  const problems = known => {
+    const now = known ? fieldCounts() : {};
+    const fresh = Object.fromEntries(Object.entries(now).map(([name, count]) => [name, count - (known[name] || 0)]));
     const found = [...document.querySelectorAll('[role=alert],[aria-invalid=true],[aria-live=assertive]:not([role=dialog]),.error,.error-message,.field-error,.invalid-feedback,.form-error,[class*=error-message],[class*=errorMessage],[class*=error_message],[class*=error-summary]')].filter(visible).map(element => {
+      if (known && element.matches('[aria-invalid=true]') && element.matches(ASKED) && !clean(element.value ?? element.innerText) && fresh[nameOf(element, roleOf(element))]-- > 0) return '';
       if (element.matches('[aria-invalid=true]') && element.matches('input,select,textarea,[role]')) return `field "${nameOf(element, roleOf(element))}" is marked invalid${clean(element.validationMessage) ? ': ' + clean(element.validationMessage) : ''}`;
       const text = clip(clean(element.innerText), 200);
       return TROUBLE.test(text) || FAILED.test(element.getAttribute('class') || '') ? text : '';
@@ -1312,7 +1330,7 @@
     return [];
   };
   const datesIn = text => {
-    const parts = clean(text).split(/\s+(?:to|until|till|through|bis|do|à|a|al|tot|til|–|—|-)\s+/i);
+    const parts = clean(text).split(/\s+(?:to|until|till|through|bis|do|à|a|al|tot|til|–|—|-|~)\s+/i);
     const days = parts.map(dayOf);
     return days.length < 3 && days.every(Boolean) ? days : null;
   };
@@ -1414,12 +1432,14 @@
     if (typed) element.blur();
     return element.value;
   };
+  const unaccented = text => String(text).normalize('NFD').replace(/\p{M}/gu, '');
   const matchOption = (options, wanted, textOf) => {
     const found = matchText(options, wanted, textOf);
     if (!found.length) for (const each of alternatives(wanted)) {
       const other = matchOption(options, each, textOf);
       if (other.length) return other;
     }
+    if (!found.length && !alternatives(wanted).length) return matchText(options, unaccented(wanted), option => unaccented(textOf(option)));
     const whole = found.length > 1 ? found.filter(option => textOf(option).split(/\s+[-–—|·:]\s+|\s*[()]\s*/).some(part => plain(part) === plain(wanted))) : [];
     return whole.length ? whole : found;
   };
@@ -1597,12 +1617,14 @@
     const element = alive(id);
     return element.matches(HEADINGS) || (isBig(element) && !element.matches('tr,[role=row],td,th')) ? { title: element.matches(HEADINGS) ? clean(element.innerText) : '' } : null;
   };
-  const moving = id => {
+  const SHIFTS = /^(transform|translate|scale|rotate|top|left|right|bottom|inset|height|width|maxHeight|max-height|margin|flex)/;
+  const shifts = animation => (animation.transitionProperty ? SHIFTS.test(animation.transitionProperty) : (animation.effect.getKeyframes?.() || []).some(frame => Object.keys(frame).some(name => SHIFTS.test(name))));
+  const moving = (id, placeOnly) => {
     const element = alive(id);
     let rest = 0;
     for (const animation of element.ownerDocument.getAnimations()) {
       const { target } = animation.effect || {};
-      if (animation.playState !== 'running' || !target || !T.composedContains(target, element)) continue;
+      if (animation.playState !== 'running' || !target || !T.composedContains(target, element) || (placeOnly && !shifts(animation))) continue;
       const { endTime } = animation.effect.getComputedTiming();
       if (endTime <= 2000) rest = Math.max(rest, endTime - (animation.currentTime || 0));
     }
@@ -1670,15 +1692,16 @@
     return stacked ? rows : [];
   };
   const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id)).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
-  const option = (wanted, id) => {
-    const items = optionItems(id);
+  const option = (wanted, id, early) => {
+    const items = optionItems(id).filter(element => element.matches(OPTION) || element.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio]').length < 2);
     const search = elements => matchOption(elements.map(element => ({ element, role: kindOf(element) || roleOf(element) || 'option', name: clip(clean(element.innerText), 200) })), wanted, item => item.name);
     const inside = search(optionRows(items));
     const loose = inside.length ? inside : search(items);
     const titled = loose.length > 1 ? loose.filter(item => low((item.element.innerText || '').split('\n').find(line => line.trim())) === low(wanted)) : [];
     const found = titled.length ? titled : loose;
-    if (!found.length) return null;
-    return found.every(item => item.name === found[0].name) ? { id: idOf(found[0]) } : { many: found.slice(0, 8).map(describe) };
+    if (!found.length || (early && found.every(item => item.element.getBoundingClientRect().height < 8))) return null;
+    const twins = found.filter((item, index) => item.role === found[0].role && visible(item.element) && !found.some((other, place) => place !== index && (other.element.contains(item.element) || item.element.contains(other.element)))).length;
+    return found.every(item => item.name === found[0].name) ? { id: idOf(found[0]), twins } : { many: found.slice(0, 8).map(describe) };
   };
   const isEntry = id => alive(id).matches('textarea,[contenteditable=true],input:not([type=submit],[type=button],[type=image],[type=reset],[type=checkbox],[type=radio])');
   const typable = id => {
@@ -1697,13 +1720,13 @@
     } catch {
       return null;
     }
-    const text = low(wanted);
+    const text = unaccented(low(wanted));
     let holder = element.closest('[class*=select],[class*=dropdown],[class*=combo],[role=combobox]') || element.parentElement;
     for (let node = holder, climbs = 0; node && climbs < 5; node = node.parentElement, climbs++) {
       if (/^(BODY|FORM|MAIN|TD|TR|LI|FIELDSET)$/.test(node.tagName) || node.offsetHeight > 160 || [...node.querySelectorAll('input:not([type=hidden]),select,textarea,[role=combobox]')].some(other => other !== element && !element.contains(other) && !other.contains(element) && visible(other))) break;
       holder = node;
     }
-    const values = [element.value, element.innerText, holder?.innerText, shellOf(element)?.innerText, ...[...(holder?.querySelectorAll('input') || [])].map(input => input.value)].map(low).filter(Boolean);
+    const values = [element.value, element.innerText, holder?.innerText, shellOf(element)?.innerText, ...[...(holder?.querySelectorAll('input') || [])].map(input => input.value)].map(value => unaccented(low(value))).filter(Boolean);
     if (values.some(value => value.includes(text) || (value.length > 1 && text.includes(value)))) return true;
     const parts = [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter(Boolean))];
     const open = optionItems(id);
@@ -1814,7 +1837,13 @@
     return clean(heading ? heading.innerText : modal.getAttribute('aria-label') || '').slice(0, 80);
   };
   const SECRET = /passw|passcode|passphrase|\bpin\b|cvc|cvv|csc|security code|card ?(number|no)|\biban\b|account number|routing number|sort code|social security|\bssn\b|tax id|one.?time|verification code|\botp\b|2fa|secret|api.?key|token|kartennummer|passwort|lozink|contrase|mot de passe/i;
-  const isSecret = element => element.type === 'password' || /^(cc-|one-time-code|current-password|new-password)/.test(element.autocomplete || '') || (T.isMasked?.(element) ?? false) || (element.matches?.('input,textarea,[contenteditable]') && SECRET.test([element.name, element.id, element.placeholder, element.getAttribute('aria-label'), nameOf(element, roleOf(element))].join(' ')));
+  const secretName = element => SECRET.test([element.name, element.id, element.placeholder, element.getAttribute('aria-label'), nameOf(element, roleOf(element))].join(' '));
+  const isSecret = element => element.type === 'password' || /^(cc-|one-time-code|current-password)/.test(element.autocomplete || '') || (T.isMasked?.(element) ?? false) || (element.matches?.('input,textarea,[contenteditable]') && secretName(element));
+  const shownCount = () => {
+    let hash = 7;
+    for (const field of world().all) if (/^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName)) for (const letter of `${field.value}|${field.checked}`) hash = (hash * 31 + letter.codePointAt(0)) | 0;
+    return `${[...document.querySelectorAll(CONTROL_SELECTOR)].filter(element => element.checkVisibility({ visibilityProperty: true })).length}|${hash}`;
+  };
   const stateKey = () => {
     let hash = 7;
     const markup = document.body?.innerHTML || '';
@@ -2082,6 +2111,7 @@
     const item = alive(id);
     const from = stillThere(opener);
     if (!from || from === item || from.matches('input,textarea,select')) return null;
+    if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
     if (!shown || !picked || low(shown) === low(picked)) return null;
@@ -2383,7 +2413,7 @@
       const own = element.matches(CONTROL_SELECTOR) || /^(IMG|CANVAS|IFRAME|FRAME|VIDEO|svg)$/.test(element.tagName) || shadowOf(element) || [...element.childNodes].some(child => child.nodeType === 3 && child.nodeValue.trim());
       if (own && onScreen(element)) return true;
     }
-    return false;
+    return [0.2, 0.5, 0.8].some(part => /^(IMG|CANVAS|IFRAME|FRAME|VIDEO|svg)$/.test(document.elementFromPoint(innerWidth * part, innerHeight * part)?.tagName || ''));
   };
   const isPicked = id => {
     const element = alive(id);
@@ -2395,6 +2425,10 @@
     if (!text || !value.includes(text) || value === text) return false;
     const rest = value.startsWith(text) ? value.slice(text.length) : '';
     return (old.length > 2 && (rest === old || value === old + text)) || (rest.length > 2 && !/^0+$/.test(rest) && text.endsWith(rest));
+  };
+  const tailTwice = (value, text) => {
+    const rest = value.startsWith(text) ? value.slice(text.length) : '';
+    return /^[^\p{L}\p{N}\s]+[\p{L}\p{N}]*[\p{L}1-9][\p{L}\p{N}]*$/u.test(rest) && text.endsWith(rest);
   };
   let lastTyped = null;
   const stillHolds = text => {
@@ -2413,12 +2447,16 @@
     const value = field.value ?? field.innerText;
     lastTyped = new WeakRef(field);
     const active = field.getRootNode().activeElement;
-    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)) };
+    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && !tailTwice(clean(value), clean(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)), masked: /\d[-./ ]\d|\p{L}{3}/u.test(text) && /\d{4}/.test(text) && maskLeft(clean(value)) };
   };
+  const maskLeft = value => /\d/.test(value) && (/(^|[^\p{L}])(dd|mm|y{2,4}|tt|j{2,4})(?!\p{L})/iu.test(value) || /[./-] ?0\d{3}(?!\d)/.test(value));
   const strayDay = (text, value) => {
     const wanted = dayOf(String(text))?.split('-').map(Number);
     const got = value.match(/\d+/g)?.map(Number) || [];
-    if (!wanted || got.length < 3 || got.length > 6 || !got.some(number => number > 1900 && number < 2200)) return false;
+    if (!wanted) return false;
+    if (maskLeft(value)) return true;
+    if (got.length === 2) return ![null, wanted.map(two).join('-')].includes(dayOf(value));
+    if (got.length < 3 || got.length > 6 || !got.some(number => number > 1900 && number < 2200)) return false;
     return !wanted.every(number => got.includes(number));
   };
   const deepActive = () => {
@@ -2646,16 +2684,16 @@
     const element = alive(id);
     if (element.tagName !== 'INPUT' && (roleOf(element) === 'slider' || (roleOf(element) === 'spinbutton' && !element.isContentEditable && !element.querySelector('input')))) return { kind: 'dial' };
     const field = element.matches('input,textarea') ? element : element.querySelector('input,textarea') || element;
-    return { kind: element.tagName === 'INPUT' && DATE_TYPES.has(element.type) ? 'set' : 'text', secret: T.isMasked(field) || /password/.test(field.autocomplete || '') };
+    return { kind: element.tagName === 'INPUT' && DATE_TYPES.has(element.type) ? 'set' : 'text', secret: T.isMasked(field) || /current-password/.test(field.autocomplete || '') || (/password/.test(field.autocomplete || '') && secretName(field)) };
   };
 
   globalThis.pageHands = {
     guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
-    born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
+    born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
-    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount: () => [...document.querySelectorAll(CONTROL_SELECTOR)].filter(element => element.checkVisibility({ visibilityProperty: true })).length, bareCell, heir, isWriting, crossMenu, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
+    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
       const words = low(query).split(' ').filter(Boolean);

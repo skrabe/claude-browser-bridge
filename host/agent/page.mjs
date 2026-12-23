@@ -816,14 +816,16 @@ export function createPage({ link, tabId, ids }) {
     let x;
     let y;
     const lean = [between(-0.25, 0.25), between(-0.25, 0.25)];
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       [x, y] = await aimed(lean);
       if (option === undefined) await glideInside(id, x, y);
       else await glide(x, y);
       hovering = false;
       await wait(between(12, 36));
       const [nowX, nowY] = await aimed(lean);
-      if (Math.hypot(nowX - x, nowY - y) < 6) break;
+      const rest = option === undefined ? await handsOn(id, 'moving', id, true).catch(() => 0) : 0;
+      if (Math.hypot(nowX - x, nowY - y) < 6 && !rest) break;
+      if (rest) await wait(Math.min(rest, 700));
     }
     await clickHere(x, y, button, count, modifiers, /^f/.test(id), count > 1 && option === undefined ? () => handsOn(id, 'editorOpened', id).catch(() => false) : null);
     wake();
