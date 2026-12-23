@@ -150,6 +150,9 @@
   let pressedNear = '';
   let answeredPress = false;
   let leftField = false;
+  let pressedPath = new WeakSet();
+  let cancelled = false;
+  const wasCancelled = () => cancelled;
   const nearWords = node => {
     const start = node.closest?.(CONTROL_SELECTOR) || node;
     let around = start;
@@ -165,6 +168,13 @@
     if (!pressSpot || !within(own, pressSpot) || !within(own, T.middleOf(box))) return false;
     return !T.accepts({ element }, T.hitAt(...pressSpot));
   };
+  const tookPress = (element, target) => {
+    if (!pressedPath.has(element) && !pressedPath.has(target)) return false;
+    if (styleOf(element).pointerEvents === 'none' || element.matches(':disabled') || element.closest('[inert]')) return true;
+    const [x, y] = T.middleOf(reachBox(target || element));
+    const over = x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight && T.hitAt(x, y);
+    return !!over && !T.accepts({ element, target }, over) && !T.composedContains(over, element);
+  };
   const strayed = (id, before) => {
     if (presses === before) return '';
     let element;
@@ -173,6 +183,7 @@
     } catch {
       return released ? 'gone' : '';
     }
+    if (tookPress(element, T.record(id)?.target?.deref())) return '';
     const hit = pressed?.deref();
     if (hit?.isConnected && element.matches('canvas,video,svg') && styleOf(element).pointerEvents === 'none' && T.composedContains(hit, element)) return '';
     if (hit?.isConnected && T.composedContains(hit, element) && T.handsDown(element, hit) && within(element.getBoundingClientRect(), pressSpot)) return '';
@@ -197,6 +208,7 @@
     view.addEventListener('click', event => {
       if (!event.isTrusted) return;
       clicked++;
+      setTimeout(() => (cancelled ||= event.defaultPrevented));
       const down = pressed?.deref();
       const now = down?.isConnected && event.target?.getBoundingClientRect && pressedAt && down.getBoundingClientRect();
       released = now && now.width + now.height > 0 && Math.hypot(now.left - pressedAt.left, now.top - pressedAt.top) > 8 && !T.composedContains(down, event.target) && T.composedContains(event.target, down);
@@ -211,6 +223,9 @@
       pressedLook = down.outerHTML?.slice(0, 3000);
       pressedNear = down.nodeType === 1 ? nearWords(down) : '';
       clicked = 0;
+      cancelled = false;
+      pressedPath = new WeakSet(event.composedPath());
+      for (const [node, shift] of displaced) shift.left = [node.scrollLeft, node.scrollTop];
       released = null;
       answeredPress = leftField = false;
       setTimeout(() => (answeredPress ||= !down.isConnected && !leftField && 'down'), 20);
@@ -2533,6 +2548,35 @@
       if (Math.abs(left) < 2) break;
     }
     return true;
+  };
+  const displaced = new Map();
+  const holdStill = id => {
+    for (let node = T.composedParent(alive(id)); node?.nodeType === 1; node = T.composedParent(node)) {
+      const root = node === node.ownerDocument.documentElement;
+      const style = [node, ...(root ? [node.ownerDocument.body] : [])].map(styleOf);
+      const held = root ? node.ownerDocument.scrollingElement : node.tagName === 'BODY' ? null : node;
+      if (!held || displaced.has(held)) continue;
+      const [down, across] = [style.some(each => each.overflowY === 'hidden') && held.scrollHeight > held.clientHeight, style.some(each => each.overflowX === 'hidden') && held.scrollWidth > held.clientWidth];
+      if (down || across) displaced.set(held, { down, across, from: [held.scrollLeft, held.scrollTop] });
+    }
+    return displaced.size > 0;
+  };
+  const putBack = () => {
+    const { modal } = world();
+    const active = deepActive();
+    const typing = active?.matches('input,textarea,select') || active?.isContentEditable;
+    for (const [node, { down, across, from: [left, top], left: at }] of displaced) {
+      const moved = [down && node.scrollTop !== top, across && node.scrollLeft !== left];
+      if (!node.isConnected || !moved.includes(true) || (at && ((moved[0] && Math.abs(node.scrollTop - at[1]) > 1) || (moved[1] && Math.abs(node.scrollLeft - at[0]) > 1)))) {
+        displaced.delete(node);
+        continue;
+      }
+      if ((modal && modal !== offered?.modal) || offers().length || (typing && T.composedContains(node, active)) || (offered?.words && floats(madeAppear() || document.body))) continue;
+      if (moved[0]) node.scrollTop = top;
+      if (moved[1]) node.scrollLeft = left;
+      displaced.delete(node);
+    }
+    return displaced.size === 0;
   };
   const scrollTo = id => alive(id).scrollIntoView({ block: 'center', behavior: 'instant' });
   const reachOf = (element, sideways) => {
