@@ -1,0 +1,23 @@
+{
+  "name": "unpdf",
+  "type": "module",
+  "version": "3.1.0",
+  "license": "MIT",
+  "homepage": "https://github.com/unjs/unpdf#readme",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./pdfjs": {
+      "types": "./dist/pdfjs.d.mts",
+      "default": "./dist/pdfjs.mjs"
+    }
+  },
+  "imports": {
+    "#pdfjs-decoders": {
+      "workerd": "./dist/pdfjs-decoders-workerd.mjs",
+      "default": "./dist/pdfjs-decoders.mjs"
+    }
+  }
+}

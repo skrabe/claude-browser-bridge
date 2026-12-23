@@ -1,5 +1,5 @@
 import { JSDOM } from 'jsdom';
-import { _ENGINE } from '../browserapi.mjs';
+import { _ENGINE } from '../agent/script/browserapi.mjs';
 
 const html = `<!doctype html><html><body>
   <h2>Welcome back</h2>

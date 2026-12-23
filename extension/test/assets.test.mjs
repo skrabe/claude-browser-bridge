@@ -5,12 +5,9 @@
 // stubbed `fetch`, so nothing here touches the network.
 
 import vm from 'node:vm';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { complete, source } from './source.mjs';
 
-const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'background.js');
-const code = fs.readFileSync(SRC, 'utf8');
+const code = source();
 const listeners = () => ({ addListener() {}, removeListener() {} });
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
 
@@ -57,7 +54,7 @@ function boot() {
       async arrayBuffer() { return PNG.buffer.slice(0); },
     };
   };
-  const ctx = vm.createContext({ chrome, fetch, URL, btoa, atob, setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, Uint8Array, NodeFilter: {} });
+  const ctx = vm.createContext({ crypto, chrome: complete(chrome), fetch, URL, btoa, atob, setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, Uint8Array, NodeFilter: {} });
   vm.runInContext(code, ctx, { filename: 'background.js' });
   return { ctx, page, fetched, responses, navigate: (tabId) => onEvent({ tabId }, 'Page.frameNavigated', { frame: { id: 'F' } }) };
 }

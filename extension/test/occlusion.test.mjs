@@ -2,11 +2,9 @@
 // a same-site iframe's nodes (their own paint order and coordinates) next to a top-page overlay,
 // and a zero-area link wrapping an absolutely positioned image.
 import vm from 'node:vm';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { complete, source } from './source.mjs';
 
-const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'background.js'), 'utf8');
+const code = source();
 const L = () => ({ addListener() {}, removeListener() {} });
 const chrome = {
   storage: { local: { async get() { return {}; }, async set() {} }, session: { async get() { return {}; }, async set() {} } },
@@ -15,7 +13,7 @@ const chrome = {
   tabGroups: { async query() { return []; } }, windows: { async getAll() { return []; } }, bookmarks: {},
   alarms: { create() {}, onAlarm: L() }, debugger: { onEvent: L(), onDetach: L() }, scripting: {},
 };
-const ctx = vm.createContext({ chrome, setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
+const ctx = vm.createContext({ crypto, chrome: complete(chrome), setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
 vm.runInContext(code, ctx);
 
 let pass = 0, fail = 0;

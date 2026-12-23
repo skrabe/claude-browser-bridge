@@ -5,13 +5,14 @@
 
 const HOST = 'com.claude.browserbridge';
 const VERSION = chrome.runtime.getManifest?.().version ?? 'dev'; // one source of truth: the manifest
+const CODE = '1.0.0';
 let port = null;
 
 // Downloads are browser-wide (not tab-scoped): buffer them so the agent can wait for one and get
 // its absolute path to Read in Claude Code.
 const downloads = new Map(); // id -> { id, url, filename, state, ts }
 try {
-  chrome.downloads.onCreated.addListener((d) => downloads.set(d.id, { id: d.id, url: d.url, filename: d.filename || '', state: d.state || 'in_progress', ts: Date.now() }));
+  chrome.downloads.onCreated.addListener((d) => { if (downloads.size > 200) downloads.delete(downloads.keys().next().value); downloads.set(d.id, { id: d.id, url: d.url, filename: d.filename || '', state: d.state || 'in_progress', ts: Date.now() }); });
   chrome.downloads.onChanged.addListener((delta) => {
     const e = downloads.get(delta.id) || { id: delta.id, url: '', filename: '', ts: Date.now() };
     if (delta.filename) e.filename = delta.filename.current;
@@ -77,8 +78,62 @@ async function readAgentTabs() {
     return cur.filter((r) => r && typeof r.id === 'number' && (r.at || 0) >= floor);
   } catch { return []; }
 }
+const PRINT_GUARD = `(() => {
+  if (document.readyState === 'complete' || !/^(https?|file|blob|data):/.test(location.protocol)) return;
+  const own = Object.getOwnPropertyDescriptor(window, 'print');
+  const held = window.print = function print() { dispatchEvent(new Event('beforeprint')); dispatchEvent(new Event('afterprint')); };
+  const free = () => { if (window.print === held) try { delete window.print; if (own) Object.defineProperty(window, 'print', own); } catch {} };
+  addEventListener('load', () => setTimeout(free, 2500), { once: true });
+  setTimeout(free, 15000);
+})()`;
+const SAVE_STAND = `(() => {
+  const own = window.showSaveFilePicker;
+  if (typeof own !== 'function' || !navigator.storage?.getDirectory) return;
+  const hand = async file => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  };
+  const stand = async function showSaveFilePicker(options = {}) {
+    const kind = Object.values(options.types?.[0]?.accept || {}).flat()[0] || '';
+    const name = String(options.suggestedName || 'untitled' + kind).replace(/[\\\\/:*?"<>|]+/g, '_');
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('saved-' + Date.now(), { create: true });
+    const handle = await folder.getFileHandle(name, { create: true });
+    const open = handle.createWritable.bind(handle);
+    handle.createWritable = async (given) => {
+      const inner = await open(given);
+      const stream = new WritableStream({
+        write: (part) => inner.write(part),
+        close: async () => { await inner.close(); await hand(await handle.getFile()); },
+        abort: (reason) => inner.abort(reason),
+      });
+      const send = async (part) => {
+        const writer = stream.getWriter();
+        try { await writer.write(part); } finally { writer.releaseLock(); }
+      };
+      Object.setPrototypeOf(stream, FileSystemWritableFileStream.prototype);
+      Object.defineProperties(stream, {
+        write: { value: send },
+        seek: { value: (position) => send({ type: 'seek', position }) },
+        truncate: { value: (size) => send({ type: 'truncate', size }) },
+      });
+      return stream;
+    };
+    return handle;
+  };
+  window.showSaveFilePicker = stand;
+})()`;
+function saveHere(tabId) {
+  const s = st(tabId);
+  if (s.savesHere || !s.attached) return;
+  s.savesHere = true;
+  return rawCmd({ tabId }, 'Page.addScriptToEvaluateOnNewDocument', { source: SAVE_STAND, runImmediately: true }).catch(() => { s.savesHere = false; });
+}
 async function markAgentTab(tabId) {
   st(tabId).createdByAgent = true;
+  saveHere(tabId);
   try {
     const cur = await readAgentTabs();
     if (!cur.some((r) => r.id === tabId)) {
@@ -116,7 +171,7 @@ const prune = (list) => { const floor = Date.now() - ADOPT_WINDOW_MS; while (lis
 function noteAgentOpen(url) {
   prune(recentTabs);
   const hit = recentTabs.findIndex((t) => sameOpenUrl(t.url, url));
-  if (hit >= 0) { markAgentTab(recentTabs[hit].id); recentTabs.splice(hit, 1); return; }
+  if (hit >= 0) { attach(recentTabs[hit].id).catch(() => {}); markAgentTab(recentTabs[hit].id); recentTabs.splice(hit, 1); return; }
   prune(pendingOpens); pendingOpens.push({ url, ts: Date.now() });
 }
 async function adoptOpenedTab(tab) {
@@ -124,7 +179,7 @@ async function adoptOpenedTab(tab) {
   const url = tab.pendingUrl || tab.url || '';
   prune(pendingOpens);
   const hit = pendingOpens.findIndex((o) => sameOpenUrl(o.url, url));
-  if (hit >= 0) { pendingOpens.splice(hit, 1); await markAgentTab(tab.id); return true; }
+  if (hit >= 0) { pendingOpens.splice(hit, 1); attach(tab.id).catch(() => {}); await markAgentTab(tab.id); return true; }
   prune(recentTabs); recentTabs.push({ id: tab.id, url, ts: Date.now() });
   return false;
 }
@@ -164,15 +219,33 @@ async function layoutSnapshot(ns) {
   } catch { return null; }
 }
 
+importScripts('keeper.js');
+
+let letGo = null;
 function connect() {
   if (port) return; // one native-messaging connection only — never spawn a second host
   try { port = chrome.runtime.connectNative(HOST); }
-  catch { port = null; setTimeout(connect, 2000); return; }
-  port.onMessage.addListener(onMessage);
-  port.onDisconnect.addListener(() => {
+  catch { port = null; setTimeout(connect, 1000); return; }
+  const mine = port;
+  const pieces = new Map();
+  mine.onMessage.addListener(message => {
+    clearTimeout(letGo);
+    if (message?.piece === undefined) return onMessage(message, mine);
+    const parts = pieces.get(message.key) || [];
+    parts[message.piece] = message.text;
+    pieces.set(message.key, parts);
+    if (message.piece < message.of - 1) return;
+    pieces.delete(message.key);
+    onMessage(JSON.parse(parts.join('')), mine);
+  });
+  mine.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
     port = null;
-    for (const tabId of [...state.keys()]) detach(tabId).catch(() => {});
-    setTimeout(connect, 1000);
+    clearTimeout(letGo);
+    letGo = setTimeout(() => {
+      for (const tabId of [...state.keys()]) detach(tabId).catch(() => {});
+    }, 45_000);
+    setTimeout(connect, 150);
   });
 }
 connect();
@@ -185,19 +258,30 @@ connect();
 try { chrome.runtime.onStartup.addListener(() => { startBrowserRun(); connect(); }); } catch {}
 try { chrome.runtime.onInstalled.addListener(() => connect()); } catch {}
 try {
-  chrome.alarms.create('cbb-reconnect', { periodInMinutes: 0.5 });
-  chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'cbb-reconnect' && !port) connect(); });
+  chrome.alarms.clear('cbb-reconnect');
+  for (let turn = 0; turn < 8; turn++) chrome.alarms.create('cbb-reconnect-' + turn, { when: Date.now() + (turn + 1) * 3750, periodInMinutes: 0.5 });
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name.startsWith('cbb-reconnect') && !port) connect(); });
 } catch {}
 
-function reply(id, result, error) {
-  if (!port || id === undefined) return;
-  port.postMessage(error ? { id, error: String(error && error.message || error) } : { id, result });
+function reply(id, result, error, to) {
+  if (port !== to || id === undefined) return;
+  to.postMessage(error ? { id, error: String(error && error.message || error) } : { id, result });
 }
-async function onMessage(m) {
+async function onMessage(m, from) {
   if (m && m.keepalive !== undefined) return; // host heartbeat — just keeps this worker alive
   const { id, method, params } = m || {};
-  try { reply(id, await handle(method, params || {})); }
-  catch (e) { reply(id, undefined, e); }
+  try {
+    await keeperReady;
+    if (keeper[method]) return reply(id, await keeper[method](params || {}), null, from);
+    if (params?.agent) {
+      const agent = agentOf(params.agent);
+      if (params.tabId != null) {
+        checkOwner(params.tabId, params.agent);
+        if (method === 'executeCdp' && troubles.has(params.tabId) && agent.tabs.has(params.tabId)) throw troubleError(params.tabId);
+      }
+    }
+    reply(id, await handle(method, params || {}), null, from);
+  } catch (e) { reply(id, undefined, troubleError(params?.tabId) || (params?.agent ? e : String(e?.message || e).replace(/^#\w+# /, '')), from); }
 }
 
 // ---- low-level CDP ----
@@ -210,21 +294,43 @@ async function onMessage(m) {
 const DIALOG_BLOCKED = /^(Input\.|Runtime\.(evaluate|callFunctionOn|awaitPromise)$)/;
 // What still works, or is the remedy, while a dialog is up: answering it, tab and window
 // bookkeeping, and reads of what was already captured.
-const DIALOG_SAFE = new Set(['handleDialog', 'getDialog', 'pageStatus', 'getInfo', 'getUserTabs', 'release', 'closeAgentTab', 'createTab', 'claimTab', 'activateTab', 'readConsole', 'readNetwork', 'cdpEvents', 'listDownloads', 'waitDownload', 'listFrames', 'browserManage', 'peekTab', 'reloadExtension']);
+const DIALOG_SAFE = new Set(['handleDialog', 'getDialog', 'pageStatus', 'getInfo', 'getUserTabs', 'release', 'closeAgentTab', 'createTab', 'claimTab', 'activateTab', 'readConsole', 'readNetwork', 'cdpEvents', 'listDownloads', 'waitDownload', 'saveUrl', 'begunDownloads', 'listFrames', 'developerLog', 'developerRequest', 'browserManage', 'peekTab', 'reloadExtension']);
+const LEAVES_PAGE = /^Page\.(navigate|reload|navigateToHistoryEntry|close)$/;
 function dialogError(d) {
-  const msg = String(d?.message ?? '').slice(0, 160);
-  const e = new Error(`a JS ${d?.type || 'dialog'} is open on the page${msg ? ` ("${msg}")` : ''} and blocks it until answered — `
+  const msg = String(d?.message ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").slice(0, 160);
+  if (d?.type === 'beforeunload') {
+    const leave = new Error('#dialog# the browser asks whether to leave this page, because changes on it may not be saved (accept leaves and loses them, not accepting stays). A dialog is open and blocks it until answered');
+    leave.dialogOpen = d;
+    return leave;
+  }
+  const e = new Error(`#dialog# a JS ${d?.type || 'dialog'} is open on the page${msg ? ` ("${msg}")` : ''} and blocks it until answered — `
     + 'dialog_handle {accept:true|false} (in a script: (await page.getJsDialog()).accept() / .dismiss())');
   e.dialogOpen = d;
   return e;
 }
 function rawCmd(dbg, method, params = {}) {
-  const s = dbg.tabId != null && DIALOG_BLOCKED.test(method) ? state.get(dbg.tabId) : null;
+  if (dbg.tabId != null && LEAVES_PAGE.test(method)) st(dbg.tabId).leavingTs = Date.now();
+  const all = dbg.tabId != null ? state.get(dbg.tabId) : null;
+  const s = all && DIALOG_BLOCKED.test(method) ? all : null;
   if (s?.dialog) return Promise.reject(dialogError(s.dialog));
+  if (all) {
+    if (/^Page\.(navigate|reload|navigateToHistoryEntry)$/.test(method) && !dbg.sessionId) all.ours = Date.now();
+    if (/^(mousePressed|mouseReleased|keyDown|rawKeyDown)$/.test(params.type || '')) {
+      all.pressedAt = Date.now();
+      const [, agent] = ownerOf(dbg.tabId);
+      if (agent && !agent.worked.has(dbg.tabId)) { agent.worked.add(dbg.tabId); saveAgents(); }
+    }
+  }
   const sent = new Promise((res, rej) => {
+    const flying = all ? (all.flying ||= new Set()) : null;
+    const fail = trouble => { flying?.delete(fail); rej(coded(trouble?.code || 'detached', trouble?.text || 'the debugger was detached')); };
+    flying?.add(fail);
     chrome.debugger.sendCommand(dbg, method, params, (result) => {
-      if (chrome.runtime.lastError) rej(new Error(chrome.runtime.lastError.message));
-      else res(result);
+      const problem = chrome.runtime.lastError?.message;
+      flying?.delete(fail);
+      if (!problem) return res(result);
+      if (/not attached|Detached while/i.test(problem)) { if (all) all.attached = false; return rej(coded('detached', problem)); }
+      rej(new Error(problem));
     });
   });
   if (!s) return sent;
@@ -359,7 +465,12 @@ function attach(tabId) {
         return rej(new Error(chrome.runtime.lastError.message));
       }
       s.attached = true; s.paused = false;
-      rawCmd({ tabId }, 'Page.getFrameTree').then((r) => { s.topFrameId = r?.frameTree?.frame?.id; }).catch(() => {});
+      if (ownerOf(tabId)[0]) chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+      rawCmd({ tabId }, 'Page.enable').catch(() => {});
+      rawCmd({ tabId }, 'Page.addScriptToEvaluateOnNewDocument', { source: PRINT_GUARD, runImmediately: true }).catch(() => {});
+      s.savesHere = false;
+      isAgentTab(tabId).then((own) => own && saveHere(tabId)).catch(() => {});
+      rawCmd({ tabId }, 'Page.getFrameTree').then((r) => { s.topFrameId = r?.frameTree?.frame?.id; s.empty = /^(about:blank)?$/.test(r?.frameTree?.frame?.url ?? '-'); }).catch(() => {});
       try {
         // No Runtime here — see "stealth: our own JS world". Log carries network and
         // intervention errors without serializing the page's own console calls.
@@ -1233,6 +1344,86 @@ async function waitOutChallenge(tabId, { timeoutMs = 120000, notify = true } = {
   return { cleared: true, handedOff, waitedMs: Date.now() - start };
 }
 
+const handoffs = new Map();
+const HAND = '\u270B Your turn';
+async function showHandoff(tabId) {
+  const hand = handoffs.get(tabId);
+  if (!hand) return;
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  if (front && front.id !== tabId) hand.back = { tabId: front.id, windowId: front.windowId };
+  hand.shown = true;
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+}
+const WATCH = '\u{1F440} Watching you';
+const asides = new Map();
+async function sendAside(tabId) {
+  if (asides.has(tabId)) return { ok: true };
+  const tab = await chrome.tabs.get(tabId);
+  const group = tab.groupId > -1 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  asides.set(tabId, { windowId: tab.windowId, index: tab.index, group, timer: setTimeout(() => bringBack(tabId), 90_000) });
+  await chrome.windows.create({ tabId, focused: false });
+  return { ok: true };
+}
+async function bringBack(tabId) {
+  const home = asides.get(tabId);
+  if (!home) return { ok: true };
+  asides.delete(tabId);
+  clearTimeout(home.timer);
+  const windowId = (await chrome.windows.get(home.windowId).catch(() => null)) ? home.windowId : (await chrome.windows.getAll({ windowTypes: ['normal'] })).find(each => each.id !== home.windowId)?.id;
+  await chrome.tabs.move(tabId, { windowId, index: home.index }).catch(() => chrome.tabs.move(tabId, { windowId, index: -1 }));
+  if (home.group) {
+    const kept = await chrome.tabGroups.get(home.group.id).catch(() => null);
+    const groupId = await chrome.tabs.group({ tabIds: [tabId], ...(kept ? { groupId: kept.id } : { createProperties: { windowId } }) });
+    if (!kept) await chrome.tabGroups.update(groupId, { title: home.group.title, color: home.group.color });
+  }
+  return { ok: true };
+}
+async function setHandoff({ tabId, ask, on, back, watch }) {
+  const note = 'handoff-' + tabId;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const group = tab && tab.groupId > -1 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  if (on) {
+    const twin = [...handoffs.values()].find(each => each.groupId === group?.id);
+    const hand = { ask, groupId: group?.id, color: (twin || group)?.color, title: twin ? twin.title : [HAND, WATCH].includes(group?.title) ? ownerOf(tabId)[1]?.name || 'Agent' : group?.title, declined: false, done: false, watch: !!watch, shown: false, back: null };
+    handoffs.set(tabId, hand);
+    if (group) await chrome.tabGroups.update(group.id, { color: 'orange', title: watch ? WATCH : HAND }).catch(() => {});
+    await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+    await chrome.action.setBadgeText({ text: String(handoffs.size) });
+    await chrome.action.setTitle({ title: watch ? `Click when you are done: ${ask}` : ask });
+    await chrome.notifications?.create(note, { type: 'basic', iconUrl: HAND_ICON, title: (watch ? 'Show me once: ' : 'Your turn: ') + (tab?.title || 'browser'), message: watch ? `${ask}\nPasswords and card data are not recorded.` : ask, buttons: [{ title: 'Show the tab' }, { title: watch ? 'I am done' : 'Skip' }], requireInteraction: true }).catch(() => {});
+    return { ok: true };
+  }
+  const hand = handoffs.get(tabId);
+  if (!hand) return { ok: true };
+  handoffs.delete(tabId);
+  if (group && hand.title != null && ![...handoffs.values()].some(each => each.groupId === group.id)) await chrome.tabGroups.update(group.id, { color: hand.color, title: hand.title }).catch(() => {});
+  await chrome.action.setBadgeText({ text: handoffs.size ? String(handoffs.size) : '' });
+  if (!handoffs.size) await chrome.action.setTitle({ title: 'Better Claude in Chrome' });
+  await chrome.notifications?.clear(note).catch(() => {});
+  if (back && hand.shown && hand.back) {
+    const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    if (front?.id === tabId) {
+      await chrome.tabs.update(hand.back.tabId, { active: true }).catch(() => {});
+      await chrome.windows.update(hand.back.windowId, { focused: true }).catch(() => {});
+    }
+  }
+  return { ok: true };
+}
+const handOf = note => +/^handoff-(\d+)$/.exec(note)?.[1];
+chrome.notifications?.onClicked.addListener(note => handOf(note) && showHandoff(handOf(note)));
+chrome.notifications?.onButtonClicked.addListener((note, button) => {
+  const tabId = handOf(note);
+  if (!tabId) return;
+  if (button === 0) showHandoff(tabId);
+  else if (handoffs.has(tabId)) handoffs.get(tabId)[handoffs.get(tabId).watch ? 'done' : 'declined'] = true;
+});
+chrome.action.onClicked.addListener(tab => {
+  if (handoffs.get(tab?.id)?.watch) handoffs.get(tab.id).done = true;
+  else if (handoffs.size) showHandoff([...handoffs.keys()][0]);
+});
+const HAND_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAA4ElEQVR42u3bSRKCQAwFUFde2bN6Gr2AA1Kdoc1LFXv+gwKaTi4XpdLqfrs+jhzjAv8VyKrQ22FEB28LkR28FUR1+DKELsFLILqGT0HoHj4UYZfwIQi7hV+KsGv4ZQirT+hbtQKIuCLZAKcRom7JCoBTCKMBIh9KVQA/IYwGiH4tVQIcQgAwGSDjy6wa4CMCAACDAbJWZx0AXiIAAAAAAAAAAACMBbAWALD/LhCAXf4Ktd4rBDAdwM4QAJujADRIaJEBEIaQCaBRUqusZmnt8gYmjMwYmjI2Z3DS6KxS7+oJcLt4yi0GGyIAAAAASUVORK5CYII=';
+
 // ---- key map for press_key ----
 const KEYS = {
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
@@ -1749,9 +1940,29 @@ async function handle(method, p) {
 }
 
 // ---- method dispatch ----
+async function grabFrame(tabId, quality, keepAwake, size) {
+  const s = st(tabId);
+  const small = { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1000 };
+  let timer;
+  try {
+    await cmd(tabId, 'Runtime.evaluate', { expression: 'new Promise(done => { setTimeout(done, 250); requestAnimationFrame(() => requestAnimationFrame(done)); })', awaitPromise: true, timeout: 400 }).catch(() => {});
+    await rawCmd({ tabId }, 'Page.stopScreencast');
+    const shown = new Promise((done) => {
+      s.onFrame = done;
+      timer = setTimeout(done, 1500);
+    });
+    await rawCmd({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality, everyNthFrame: 1, ...(size ? { maxWidth: size[0], maxHeight: size[1] } : {}) });
+    return (await shown)?.data || null;
+  } finally {
+    clearTimeout(timer);
+    s.onFrame = null;
+    await rawCmd({ tabId }, 'Page.stopScreencast').catch(() => {});
+    if (keepAwake) await rawCmd({ tabId }, 'Page.startScreencast', small).catch(() => {});
+  }
+}
 async function dispatch(method, p) {
   switch (method) {
-    case 'getInfo': return { name: 'ClaudeBrowserBridge', version: VERSION, cdp: '1.3' };
+    case 'getInfo': return { name: 'ClaudeBrowserBridge', version: VERSION, code: CODE, cdp: '1.3' };
 
     case 'getUserTabs': {
       const list = await chrome.tabs.query({});
@@ -1763,7 +1974,8 @@ async function dispatch(method, p) {
         if (t.groupId != null && t.groupId !== -1) {
           try { group = (await chrome.tabGroups.get(t.groupId)).title || null; } catch {}
         }
-        out.push({ id: t.id, title: t.title, url: t.url, windowId: t.windowId, active: t.active, lastAccessed: t.lastAccessed, tabGroup: group });
+        const [owner, busy] = ownerOf(t.id);
+        out.push({ id: t.id, title: t.title, url: t.url, ...(owner && owner !== p.agent && !busy.ended ? { agent: busy.name } : {}), windowId: t.windowId, active: t.active, front: t.active && t.windowId === windowNow, lastAccessed: t.lastAccessed, tabGroup: group });
       }
       out.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
       return { tabs: out };
@@ -1932,6 +2144,14 @@ async function dispatch(method, p) {
       return { events: rec.events, startUrl: rec.startUrl, durationMs: Date.now() - rec.startedAt, ...(p.cancel ? { cancelled: true } : {}) };
     }
 
+    case 'grabFrame': {
+      await need(p.tabId);
+      const s = st(p.tabId);
+      const grab = (s.grabbing || Promise.resolve()).then(() => grabFrame(p.tabId, p.quality || 80, p.keepAwake, p.size));
+      s.grabbing = grab.catch(() => {});
+      return { data: await grab };
+    }
+
     case 'cdpEvents': {
       await need(p.tabId);
       const s = st(p.tabId);
@@ -1943,6 +2163,7 @@ async function dispatch(method, p) {
       const hasMore = hits.length > limit;
       hits = hits.slice(0, limit);
       return {
+        boot: BOOT,
         cursor: all.length ? all[all.length - 1].sequence : (s.evSeq || 0),
         events: hits, hasMore, truncated: !!s.evTruncated,
         ...(p.clear ? (s.events = [], s.evTruncated = false, { cleared: true }) : {}),
@@ -2071,24 +2292,59 @@ async function dispatch(method, p) {
       const tab = await chrome.tabs.get(p.tabId);
       // Refuse privileged/extension pages — notably our own credential popup, so the secret the user
       // types there can never be read back by claiming it.
-      if (tab.url && PRIVILEGED_URL.test(tab.url)) throw new Error('cannot claim a browser/extension page');
+      if (tab.url && PRIVILEGED_URL.test(tab.url) && !(tab.url === 'about:blank' && (await isAgentTab(p.tabId)))) throw new Error('cannot claim a browser/extension page');
+      if (p.agent) {
+        const agent = agentOf(p.agent);
+        const [, before] = ownerOf(p.tabId);
+        const own = before ? !before.taken.has(p.tabId) : await isAgentTab(p.tabId);
+        if (!agent.tabs.has(p.tabId)) { giveTab(p.tabId, p.agent); if (!own) agent.taken.add(p.tabId); saveAgents(); }
+        const mended = await mendTab(p);
+        if (mended.code === 'closed') throw new Error('No tab with id: ' + p.tabId);
+      }
       await attach(p.tabId);
       return { id: p.tabId, title: tab.title, url: tab.url, claimed: true };
     }
     case 'createTab': {
-      const tab = await chrome.tabs.create({ url: p.url || 'about:blank', active: !!p.active });
+      const tab = await chrome.tabs.create({ url: p.url || 'about:blank', active: !!p.active }).catch(async error => {
+        if (!/no current window|no window/i.test(error.message)) throw error;
+        const made = await chrome.windows.create({ url: p.url || 'about:blank', focused: false });
+        return made.tabs[0];
+      });
+      if (p.agent) giveTab(tab.id, p.agent);
       await attach(tab.id);
       await markAgentTab(tab.id); // tab_close may only close tabs the agent opened
       let grouped = null;
-      if (p.group) { // put the tab in a topic group — reuse an existing group of that name, else create one
+      if (p.group && p.agent) {
+        grouped = await groupTab(tab.id, p.agent, String(p.group)).then(() => String(p.group), () => null);
+      } else if (p.group) { // put the tab in a topic group — reuse an existing group of that name, else create one
         try {
-          const existing = await chrome.tabGroups.query({ title: String(p.group), windowId: tab.windowId });
+          const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).filter(each => each.title === String(p.group) || [...handoffs.values()].some(hand => hand.groupId === each.id && hand.title === String(p.group)));
           if (existing && existing.length) { await chrome.tabs.group({ tabIds: [tab.id], groupId: existing[0].id }); grouped = String(p.group); }
           else { const gid = await chrome.tabs.group({ tabIds: [tab.id] }); await chrome.tabGroups.update(gid, { title: String(p.group) }); grouped = String(p.group); }
         } catch {}
       }
       return { id: tab.id, url: await tabUrl(tab.id, tab), ...(grouped ? { group: grouped } : {}) };
     }
+    case 'asidePlan': {
+      const tab = await chrome.tabs.get(p.tabId);
+      const [front] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      return { title: tab.title, active: tab.active || tab.pinned, front: front?.title || '' };
+    }
+    case 'asideKeep': {
+      const away = asides.get(p.tabId);
+      if (!away) return { away: false };
+      clearTimeout(away.timer);
+      away.timer = setTimeout(() => bringBack(p.tabId), 90_000);
+      return { away: true };
+    }
+    case 'aside': return p.on ? await sendAside(p.tabId) : await bringBack(p.tabId);
+    case 'tabCss': {
+      const sheet = { target: { tabId: p.tabId, allFrames: true }, css: String(p.css), origin: 'USER' };
+      await (p.on ? chrome.scripting.insertCSS(sheet) : chrome.scripting.removeCSS(sheet));
+      return { ok: true };
+    }
+    case 'handoff': return await setHandoff(p);
+    case 'handoffState': return { active: handoffs.has(p.tabId), declined: !!handoffs.get(p.tabId)?.declined, done: !!handoffs.get(p.tabId)?.done, shown: !!handoffs.get(p.tabId)?.shown };
     case 'activateTab': { const t = await chrome.tabs.get(p.tabId); await chrome.windows.update(t.windowId, { focused: true }); await chrome.tabs.update(p.tabId, { active: true }); return { ok: true }; }
     case 'reload': { await need(p.tabId); await cmd(p.tabId, 'Page.reload', {}); return { ok: true }; }
     case 'release': { await detach(p.tabId); return { ok: true }; }
@@ -2765,6 +3021,16 @@ async function dispatch(method, p) {
       return { ok: false, timedOut: true };
     }
 
+    case 'begunDownloads': { return { begun: st(p.tabId).begun || [] }; }
+    case 'saveUrl': {
+      const id = await chrome.downloads.download({ url: p.url, saveAs: false, conflictAction: 'uniquify', ...(p.filename ? { filename: p.filename } : {}) });
+      const deadline = Date.now() + 60000;
+      for (;;) {
+        const [item] = await chrome.downloads.search({ id });
+        if (item && (item.state !== 'in_progress' || Date.now() > deadline)) return { state: item.state, filename: item.filename, bytes: item.fileSize, mime: item.mime, error: item.error };
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    }
     case 'listDownloads': { return { downloads: [...downloads.values()].sort((a, b) => b.ts - a.ts).slice(0, p.limit || 10) }; }
     case 'waitDownload': {
       // Wait for a download to COMPLETE (one triggered by the action you just took). Returns its
@@ -2828,9 +3094,54 @@ async function dispatch(method, p) {
       throw new Error('humanInput: unknown kind ' + k);
     }
 
+    case 'developer': {
+      await need(p.tabId);
+      const s = st(p.tabId);
+      if (p.on && !s.dev) {
+        s.dev = { log: [], requests: new Map(), mocks: [] };
+        s.consoleOn = true;
+        await rawCmd({ tabId: p.tabId }, 'Network.enable', { maxPostDataSize: 65536, maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 }).catch(() => {});
+        await rawCmd({ tabId: p.tabId }, 'Runtime.enable').catch(() => {});
+        await rawCmd({ tabId: p.tabId }, 'Runtime.setAsyncCallStackDepth', { maxDepth: 4 }).catch(() => {});
+        for (const sessionId of s.frames.keys()) for (const name of ['Runtime.enable', 'Network.enable']) await rawCmd({ tabId: p.tabId, sessionId }, name).catch(() => {});
+      }
+      return { on: !!s.dev, sequence: s.evSeq || 0 };
+    }
+    case 'developerLog': {
+      const s = state.get(p.tabId);
+      if (!s?.dev) return { lost: true, sequence: 0, log: [], requests: [] };
+      const after = p.after ?? 0;
+      const wanted = [...s.dev.requests.values()].filter(each => p.all || each.sequence > after || each.doneSequence > after);
+      await Promise.all(s.dev.log.filter(entry => entry.saving && (p.all || entry.sequence > after)).map(entry => Promise.race([entry.saving, pause(400)]).then(() => delete entry.saving)));
+      await Promise.all(wanted.map(each => each.saving).filter(Boolean));
+      return { sequence: s.evSeq || 0, log: s.dev.log.filter(entry => p.all || entry.sequence > after), requests: wanted.map(({ saving, messages, headers, responseHeaders, extraHeaders, trace, ...rest }) => ({ ...rest, ...(messages ? { count: messages.length } : {}), ...(responseHeaders?.['server-timing'] || responseHeaders?.['Server-Timing'] ? { serverTiming: responseHeaders['server-timing'] || responseHeaders['Server-Timing'] } : {}) })), mocks: s.dev.mocks };
+    }
+    case 'developerRequest': {
+      const s = state.get(p.tabId);
+      const request = [...(s?.dev?.requests.values() || [])].find(each => each.sequence === p.sequence);
+      if (!request) throw new Error('that request is no longer in the log');
+      const { saving, ...rest } = request;
+      if (request.socket || !request.done) return rest;
+      const target = request.sessionId ? { tabId: p.tabId, sessionId: request.sessionId } : { tabId: p.tabId };
+      const answer = await rawCmd(target, 'Network.getResponseBody', { requestId: request.requestId }).catch(error => ({ gone: error.message }));
+      return { ...rest, body: answer.body ?? request.body, base64: !!answer.base64Encoded, ...(answer.gone && request.body == null ? { gone: true } : {}) };
+    }
+    case 'developerMocks': {
+      await need(p.tabId);
+      const s = st(p.tabId);
+      if (!s.dev) throw new Error('developer mode is off');
+      s.dev.mocks = p.mocks;
+      const target = { tabId: p.tabId };
+      if (p.mocks.length) await rawCmd(target, 'Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+      else await rawCmd(target, 'Fetch.disable').catch(() => {});
+      return { ok: true };
+    }
+
     case 'executeCdp': {
       await need(p.tabId);
       const dbg = dbgOf(p.tabId, p.sessionId);
+      if (p.leaving) st(p.tabId).leavingTs = st(p.tabId).ours = Date.now();
+      if (p.raw) return await rawCmd(typeof dbg === 'number' ? { tabId: dbg } : dbg, p.cdpMethod, p.cdpParams || {});
       // Runtime.evaluate runs in the bridge's isolated world by default (it shares the DOM, not the
       // page's JS globals). world:"page" reaches page-defined globals, at the cost of running
       // where the page can observe it.
@@ -3072,15 +3383,135 @@ async function dispatch(method, p) {
 }
 
 // ---- event buffering ----
+const FAILED_BODY = 6000;
+const frameLines = trace => (trace?.callFrames || []).slice(0, 12).map(({ functionName, url, lineNumber, columnNumber }) => ({ name: functionName, url, line: lineNumber, column: columnNumber }));
+const deepTrace = trace => frameLines(trace).concat(trace?.parent ? frameLines(trace.parent) : []).slice(0, 20);
+const previewText = preview => {
+  const part = ({ name, value, type, valuePreview }) => (preview.subtype === 'array' ? '' : name + ': ') + (valuePreview ? previewText(valuePreview) : type === 'string' ? JSON.stringify(value) : value);
+  const inside = (preview.properties || []).map(part).join(', ') + (preview.overflow ? ', …' : '');
+  return preview.subtype === 'array' ? `[${inside}]` : preview.subtype === 'error' ? preview.description : `${preview.description && preview.description !== 'Object' ? preview.description + ' ' : ''}{${inside}}`;
+};
+const loggedText = args => {
+  const texts = (args || []).map(each => (each.type === 'string' ? each.value : each.subtype === 'error' || !each.preview ? String(each.unserializableValue ?? each.value ?? each.description ?? each.type) : previewText(each.preview)));
+  if (!/%[sdifoOc]/.test(texts[0] || '')) return texts.join(' ');
+  const rest = texts.slice(1);
+  return [texts[0].replace(/%([sdifoOc%])/g, (whole, kind) => (kind === '%' ? '%' : kind === 'c' ? (rest.shift(), '') : rest.length ? rest.shift() : whole)), ...rest].join(' ');
+};
+function recordForDevelopers(tabId, s, source, method, params) {
+  const { log, requests } = s.dev;
+  const write = entry => {
+    log.push({ sequence: s.evSeq, at: Date.now(), ...entry });
+    if (log.length > 1500) log.shift();
+  };
+  const key = (source.sessionId || '') + params?.requestId;
+  if (method === 'Runtime.consoleAPICalled') {
+    if (/^(clear|startGroup|startGroupCollapsed|endGroup|profile|profileEnd)$/.test(params.type)) return;
+    const entry = { kind: 'console', level: params.type, text: loggedText(params.args).slice(0, 8000), trace: deepTrace(params.stackTrace) };
+    write(entry);
+    const deep = (params.args || []).filter(({ objectId, subtype, preview }) => objectId && preview && !/^(error|node|promise|proxy|weakmap|weakset)$/.test(subtype) && (preview.overflow || preview.properties?.some(({ type, value }) => type === 'object' && value !== 'null')));
+    const kept = log.at(-1);
+    if (deep.length && deep.length < 6) kept.saving = Promise.all(deep.map(async arg => {
+      const { result } = await rawCmd(source, 'Runtime.callFunctionOn', { objectId: arg.objectId, returnByValue: true, functionDeclaration: 'function() { try { return (this instanceof Map ? "Map " + JSON.stringify([...this]) : this instanceof Set ? "Set " + JSON.stringify([...this]) : JSON.stringify(this)).slice(0, 4000); } catch { return ""; } }' });
+      if (result?.value) Object.assign(arg, { type: 'string', value: result.value });
+    })).then(() => { kept.text = loggedText(params.args).slice(0, 8000); }, () => {});
+  } else if (method === 'Runtime.exceptionThrown') {
+    const { exception, text, url, lineNumber, columnNumber, stackTrace } = params.exceptionDetails || {};
+    const trace = deepTrace(stackTrace);
+    write({ kind: 'exception', level: 'error', id: params.exceptionDetails?.exceptionId, text: ((/in promise/.test(text || '') ? 'Unhandled rejection: ' : '') + (exception?.description || (exception?.value !== undefined ? String(exception.value) : exception?.preview ? previewText(exception.preview) : text) || 'exception')).slice(0, 8000), trace: trace.length ? trace : url ? [{ name: '', url, line: lineNumber, column: columnNumber }] : [] });
+  } else if (method === 'Runtime.exceptionRevoked') {
+    const found = log.findLast(entry => entry.id === params.exceptionId);
+    if (found) found.revoked = true;
+  } else if (method === 'Log.entryAdded') {
+    const { level, source: from, text, url, networkRequestId, lineNumber } = params.entry || {};
+    if (level === 'verbose' || from === 'violation') return;
+    write({ kind: 'browser', level: level === 'info' ? 'info' : level, text: String(text).slice(0, 2000), url, request: networkRequestId, trace: url && lineNumber != null && from !== 'network' ? [{ name: '', url, line: lineNumber, column: 0 }] : [] });
+  } else if (method === 'Network.requestWillBeSent') {
+    if (/^data:|^blob:|^chrome-extension:/.test(params.request.url)) return;
+    const old = requests.get(key);
+    if (old && params.redirectResponse) {
+      requests.delete(key);
+      requests.set(key + '>' + s.evSeq, { ...old, status: params.redirectResponse.status, responseHeaders: params.redirectResponse.headers, ended: params.timestamp, done: true, redirectedTo: params.request.url });
+    }
+    const request = { sequence: s.evSeq, at: Date.now(), requestId: params.requestId, sessionId: source.sessionId, url: params.request.url, method: params.request.method, type: params.type, started: params.timestamp, headers: params.request.headers, payload: params.request.postData?.slice(0, 20000), hasPayload: !!params.request.hasPostData, initiator: params.initiator?.type, trace: deepTrace(params.initiator?.stack), loaderId: params.loaderId, document: params.type === 'Document' && !source.sessionId && params.frameId === s.topFrameId };
+    if (request.hasPayload && request.payload == null) rawCmd(source, 'Network.getRequestPostData', { requestId: params.requestId }).then(answer => (request.payload = answer.postData?.slice(0, 20000)), () => {});
+    requests.set(key, request);
+    if (requests.size > 1200) requests.delete(requests.keys().next().value);
+  } else if (method === 'Network.requestWillBeSentExtraInfo') {
+    const request = requests.get(key);
+    if (request) request.headers = params.headers;
+  } else if (method === 'Network.responseReceivedExtraInfo') {
+    const request = requests.get(key);
+    if (request) {
+      request.extraHeaders = params.headers;
+      if (params.statusCode === 304) request.revalidated = true;
+    }
+  } else if (method === 'Network.requestServedFromCache') {
+    const request = requests.get(key);
+    if (request) request.cached = 'memory';
+  } else if (method === 'Network.responseReceived') {
+    const request = requests.get(key);
+    if (!request) return;
+    const { status, statusText, headers, mimeType, fromDiskCache, fromServiceWorker, protocol, timing, remoteIPAddress } = params.response;
+    Object.assign(request, { status, statusText, responseHeaders: headers, mime: mimeType, protocol, remote: remoteIPAddress, type: params.type || request.type, answered: params.timestamp, timing: timing && { wait: Math.round(timing.receiveHeadersEnd - timing.sendEnd), connect: timing.connectEnd > 0 ? Math.round(timing.connectEnd - timing.connectStart) : 0 } });
+    if (fromDiskCache) request.cached = 'disk';
+    if (fromServiceWorker) request.cached = 'service worker';
+  } else if (method === 'Network.loadingFinished') {
+    const request = requests.get(key);
+    if (!request) return;
+    Object.assign(request, { done: true, ended: params.timestamp, size: params.encodedDataLength, doneSequence: s.evSeq });
+    if (request.status >= 400 && /^(XHR|Fetch|Document)$/.test(request.type || '')) {
+      request.saving = rawCmd(source, 'Network.getResponseBody', { requestId: params.requestId }).then(({ body, base64Encoded }) => {
+        if (!base64Encoded) request.body = body.slice(0, FAILED_BODY);
+      }, () => {}).finally(() => delete request.saving);
+    }
+  } else if (method === 'Network.loadingFailed') {
+    const request = requests.get(key);
+    if (request) Object.assign(request, { done: true, ended: params.timestamp, doneSequence: s.evSeq, failure: params.canceled ? 'canceled' : params.corsErrorStatus?.corsError ? 'CORS: ' + params.corsErrorStatus.corsError : params.blockedReason ? 'blocked: ' + params.blockedReason : params.errorText });
+  } else if (method === 'Network.webSocketCreated') {
+    requests.set(key, { sequence: s.evSeq, at: Date.now(), requestId: params.requestId, url: params.url, method: 'WS', type: 'WebSocket', started: 0, done: false, socket: true, messages: [] });
+  } else if (method === 'Network.webSocketFrameSent' || method === 'Network.webSocketFrameReceived') {
+    const socket = requests.get(key);
+    if (!socket) return;
+    socket.messages.push({ at: Date.now(), from: method.endsWith('Sent') ? 'page' : 'server', text: String(params.response?.payloadData).slice(0, 2000) });
+    if (socket.messages.length > 200) socket.messages.shift();
+  } else if (method === 'Network.webSocketFrameError' || method === 'Network.webSocketClosed') {
+    const socket = requests.get(key);
+    if (socket) Object.assign(socket, method.endsWith('Error') ? { failure: params.errorMessage } : { done: true, doneSequence: s.evSeq });
+  } else if (method === 'Page.frameNavigated' && !source.sessionId && !params.frame?.parentId) {
+    write({ kind: 'document', level: 'info', text: params.frame.url, loaderId: params.frame.loaderId });
+  } else if (method === 'Fetch.requestPaused') answerMocked(source, s, params);
+}
+const globToTest = glob => new RegExp(glob.includes('*') ? '^' + glob.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$' : glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&'));
+async function answerMocked(source, s, { requestId, request }) {
+  const rule = (s.dev.mocks || []).findLast(each => (!each.method || each.method.toUpperCase() === request.method) && (each.left == null || each.left > 0) && globToTest(each.url).test(request.url));
+  const send = (method, params) => rawCmd(source, method, { requestId, ...params }).catch(() => {});
+  if (!rule) return send('Fetch.continueRequest', {});
+  rule.hits = (rule.hits || 0) + 1;
+  if (rule.left != null) rule.left--;
+  if (rule.delay) await pause(rule.delay);
+  if (rule.fail) return send('Fetch.failRequest', { errorReason: rule.fail === true ? 'ConnectionRefused' : rule.fail });
+  if (rule.body == null && rule.status == null) return send('Fetch.continueRequest', {});
+  const text = typeof rule.body === 'string' ? rule.body : JSON.stringify(rule.body ?? {});
+  const headers = { 'content-type': typeof rule.body === 'string' && !/^\s*[[{]/.test(rule.body) ? 'text/plain; charset=utf-8' : 'application/json', 'access-control-allow-origin': '*', ...rule.headers };
+  return send('Fetch.fulfillRequest', { responseCode: rule.status || 200, responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value: String(value) })), body: bytesToB64(new TextEncoder().encode(text)) });
+}
 chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
   const tabId = source.tabId; if (tabId == null) return;
   const s = state.get(tabId); if (!s) return;
+  if (cdpMethod === 'Page.screencastFrame') {
+    s.onFrame?.(cdpParams);
+    return;
+  }
   // Generic event ring, on top of the console/network digests below. read_console and read_network
   // cover the usual questions; this is for the rest of the protocol — a lifecycle event, a CSS or
   // Animation domain you enabled yourself via `cdp` — which otherwise fires and is gone.
+  if (cdpMethod === 'Page.downloadWillBegin') s.begun = [...(s.begun || []).slice(-49), { guid: cdpParams.guid, url: cdpParams.url, name: cdpParams.suggestedFilename || cdpParams.url }];
   if (!s.events) { s.events = []; s.evSeq = 0; }
+  if (cdpParams?.request?.postData?.length > 4000) cdpParams = { ...cdpParams, request: { ...cdpParams.request, postData: cdpParams.request.postData.slice(0, 4000), postDataCut: true } };
   s.events.push({ sequence: ++s.evSeq, method: cdpMethod, params: cdpParams, ...(source.sessionId ? { sessionId: source.sessionId } : {}) });
-  if (s.events.length > 1000) { s.events.shift(); s.evTruncated = true; }
+  if (s.events.length > (s.dev ? 4000 : 1000)) { s.events.shift(); s.evTruncated = true; }
+  if (s.dev) recordForDevelopers(tabId, s, source, cdpMethod, cdpParams);
+  watchTab(s, tabId, cdpMethod, cdpParams, !source.sessionId);
   if (cdpMethod === 'Runtime.bindingCalled' && cdpParams.name === '__cbbUserEvent' && s.userRec) {
     try { const e = JSON.parse(cdpParams.payload); if (e.type !== 'noop' && s.userRec.events.length < 2000) s.userRec.events.push(e); } catch {}
     return;
@@ -3101,7 +3532,8 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     s.console.push({ level: 'error', text: cdpParams.exceptionDetails?.exception?.description || cdpParams.exceptionDetails?.text || 'exception' });
     if (s.console.length > 500) s.console.shift();
   } else if (cdpMethod === 'Network.requestWillBeSent') {
-    s.network.set(cdpParams.requestId, { requestId: cdpParams.requestId, url: cdpParams.request?.url, method: cdpParams.request?.method });
+    s.network.set(cdpParams.requestId, { requestId: cdpParams.requestId, url: cdpParams.request?.url, method: cdpParams.request?.method, ...(cdpParams.request?.postData ? { sent: cdpParams.request.postData.slice(0, 20000) } : {}) });
+    if (s.network.size > 1000) s.network.delete(s.network.keys().next().value);
     s.lastRequestTs = Date.now(); // for networkidle in waitFor
   } else if (cdpMethod === 'Network.responseReceived') {
     const e = s.network.get(cdpParams.requestId); if (e) { e.status = cdpParams.response?.status; e.type = cdpParams.type; }
@@ -3118,12 +3550,14 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     }
   } else if (cdpMethod === 'Page.javascriptDialogOpening') {
     // A dialog freezes the page's CDP — record it so the agent sees it in the status header and can
-    // clear it (dialog_handle). beforeunload we auto-accept so it can't wedge navigation.
+    // clear it (dialog_handle). beforeunload we auto-accept when the agent itself navigates; after a
+    // click it stays open, since leaving would drop what was typed.
     s.dialog = { type: cdpParams.type, message: cdpParams.message, defaultPrompt: cdpParams.defaultPrompt };
-    if (cdpParams.type === 'beforeunload') { cmd(tabId, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); s.dialog = null; }
+    if (cdpParams.type !== 'beforeunload' && dialogOpened(s, tabId, cdpParams)) s.dialog = null;
+    else if (cdpParams.type === 'beforeunload' && (Date.now() - (s.leavingTs || 0) < 10000 || !ownerOf(tabId)[0])) { cmd(tabId, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); s.dialog = null; }
     else if (s.dialogWaiters) for (const w of [...s.dialogWaiters]) w(s.dialog);
   } else if (cdpMethod === 'Page.javascriptDialogClosed') {
-    s.dialog = null;
+    s.dialog = null; s.dialogClosedAt = Date.now();
   } else if (cdpMethod === 'Page.loadEventFired' && !source.sessionId) {
     s.lastLoadTs = Date.now();
     if (s.loadWaiters) { for (const w of s.loadWaiters) w(); s.loadWaiters = []; }
@@ -3145,7 +3579,7 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     s.navCommitTs = Date.now(); s.commitUrl = cdpParams.url;
     if (s.commitWaiters) { for (const w of s.commitWaiters) w(); s.commitWaiters = []; }
   } else if (cdpMethod === 'Page.frameNavigated') {
-    if (!cdpParams.frame?.parentId && !source.sessionId) { s.topFrameId = cdpParams.frame?.id; s.navCommitTs = Date.now(); s.commitUrl = (cdpParams.frame?.url || '') + (cdpParams.frame?.urlFragment || ''); if (s.commitWaiters) { for (const w of s.commitWaiters) w(); s.commitWaiters = []; } }
+    if (!cdpParams.frame?.parentId && !source.sessionId) { s.leavingTs = 0; s.empty = /^(about:blank)?$/.test(cdpParams.frame?.url ?? '-'); s.topFrameId = cdpParams.frame?.id; s.navCommitTs = Date.now(); s.commitUrl = (cdpParams.frame?.url || '') + (cdpParams.frame?.urlFragment || ''); if (s.commitWaiters) { for (const w of s.commitWaiters) w(); s.commitWaiters = []; } }
     // A new document in some frame: the isolated world we made in its old document is gone.
     if (s.worlds) { s.worlds.delete(source.sessionId || 'main'); s.worlds.delete('main:' + (source.sessionId || 'main')); if (cdpParams.frame?.id) s.worlds.delete((source.sessionId || 'main') + '#' + cdpParams.frame.id); }
     if (!cdpParams.frame?.parentId) {
@@ -3171,6 +3605,7 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
       } catch {}
       s.frames.set(cdpParams.sessionId, { parentSession: source, ownerBackendNodeId, url: cdpParams.targetInfo?.url });
       if (s.consoleOn) await cmd(child, 'Runtime.enable').catch(() => {});
+      if (s.dev) await cmd(child, 'Network.enable').catch(() => {});
       await cmd(child, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe', exclude: false }] }).catch(() => {});
     })();
   } else if (cdpMethod === 'Target.detachedFromTarget') {
@@ -3178,12 +3613,14 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     if (s.worlds) s.worlds.delete(cdpParams.sessionId);
   }
 });
-chrome.debugger.onDetach.addListener((source) => {
+const debuggerGone = (source, reason) => {
   if (source.tabId == null) return;
   const s = state.get(source.tabId);
+  if (reason === 'canceled_by_user') setTrouble(source.tabId, 'bar', 'the user closed the browser\'s "is debugging this browser" bar, which took control of the tab away');
   if (s?.paused) { s.attached = false; s.worlds = null; return; }
   state.delete(source.tabId);
-});
+};
+chrome.debugger.onDetach.addListener(debuggerGone);
 
 // Popup ↔ worker channel for secure credential entry. Secret values arrive here and go straight to
 // the page fill (fillCredentials); they are never logged or forwarded to the host/MCP side.

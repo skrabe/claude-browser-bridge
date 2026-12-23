@@ -1,6 +1,6 @@
 // Integration test: full host stack (runScript -> Page -> Locator -> mock CDP -> jsdom).
 import { JSDOM } from 'jsdom';
-import { runScript, _ENGINE } from '../browserapi.mjs';
+import { runScript, _ENGINE } from '../agent/script/browserapi.mjs';
 
 const html = `<!doctype html><html><body>
   <h2>Welcome back</h2>

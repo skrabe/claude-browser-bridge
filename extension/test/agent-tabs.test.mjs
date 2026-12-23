@@ -6,12 +6,9 @@
 // `chrome` and driven through each lifecycle event.
 
 import vm from 'node:vm';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { complete, source } from './source.mjs';
 
-const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'background.js');
-const code = fs.readFileSync(SRC, 'utf8');
+const code = source();
 
 const listeners = () => ({ addListener() {}, removeListener() {} });
 
@@ -45,7 +42,7 @@ function makeChrome(local) {
 // Boot background.js in a fresh context — a fresh service worker — over the given storage.local.
 function boot(local) {
   const chrome = makeChrome(local);
-  const ctx = vm.createContext({ chrome, setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
+  const ctx = vm.createContext({ crypto, chrome: complete(chrome), setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
   vm.runInContext(code, ctx, { filename: 'background.js' });
   return { ctx, chrome };
 }

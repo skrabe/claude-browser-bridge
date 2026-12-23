@@ -207,6 +207,10 @@ function detectedBrowsers() {
   return found.sort();
 }
 const log = (...a) => console.error('[bridge]', ...a);
+function needNode() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 20 || (major === 20 && minor < 11)) throw new Error(`needs Node 20.11 or newer, and this is ${process.version} (${process.execPath}); run the installer with a newer one, which is also the one the browser and your agent will use`);
+}
 
 function parseArgs(argv) {
   const o = { scope: null, project: process.cwd() };
@@ -219,6 +223,7 @@ function parseArgs(argv) {
 
 // ---- install ----
 function install(opts) {
+  needNode();
   const scope = opts.scope || 'global';
   const extId = extensionId();
   const node = process.execPath;

@@ -2,11 +2,9 @@
 // handler's code path is wired (no name used before it is defined, no block left inside the wrong
 // function). Both such slips passed every other unit test and only showed up in a live browser.
 import vm from 'node:vm';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { complete, source } from './source.mjs';
 
-const code = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'background.js'), 'utf8');
+const code = source();
 const L = () => ({ addListener() {}, removeListener() {} });
 const node = { backendNodeId: 5, nodeName: 'INPUT', attributes: [] };
 const describe = { tag: 'input', role: null, label: 'Email', disabled: false, ariaDisabled: false, box: { x: 10, y: 10, width: 100, height: 20 } };
@@ -45,7 +43,7 @@ const chrome = {
   debugger: { onEvent: L(), onDetach: L(), attach(t, v, cb) { cb(); }, sendCommand(d, m, p, cb) { setTimeout(() => cb(reply(m, p)), 0); } },
   scripting: {},
 };
-const ctx = vm.createContext({ chrome, setTimeout, clearTimeout, setInterval() {}, clearInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {}, navigator: { userAgent: 'Mac' } });
+const ctx = vm.createContext({ crypto, chrome: complete(chrome), setTimeout, clearTimeout, setInterval() {}, clearInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {}, navigator: { userAgent: 'Mac' } });
 vm.runInContext(code, ctx);
 
 let pass = 0, fail = 0;
