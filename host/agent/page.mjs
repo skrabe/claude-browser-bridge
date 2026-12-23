@@ -752,6 +752,7 @@ export function createPage({ link, tabId, ids }) {
     if (!world?.session) {
       const heardBefore = await heard();
       for (let attempt = 0; ; attempt++) {
+        if (attempt) await options.again?.();
         const start = await handsOn(id, 'presses', id);
         try {
           brisk = /being redrawn/.test(moved);

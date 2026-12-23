@@ -54,14 +54,19 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
         await stillness();
         await search(6);
       }
+      let typed = null;
       if (!option && typable) {
+        typed = { held: await page().handsOn(id, 'heldByCursor', id).catch(() => ''), changes: await page().handsOn(id, 'changes') };
+        if (typed.held) await page().chord('Control+a');
         await page().type(String(each));
         await search(16);
+        typed.heard = (await page().handsOn(id, 'changes')) !== typed.changes;
       }
       if (!option && !(await page().handsOn(id, 'optionNames', id)).length) {
         await pressSafely(id, context);
         await search(12);
       }
+      if (!option && typed && !(await page().handsOn(id, 'optionNames', id)).length) throw new Surprise(`"${each}" was typed into ${id}, but no list came up${typed.heard ? '' : ': the page did not react to the typing'}${typed.held ? `; it held "${typed.held}" before` : ''}`);
       if (!option) throw new Surprise(`opened ${id} but no option "${each}" showed up. Options now: ${(await page().handsOn(id, 'optionNames', id)).join(' | ') || 'none'}`);
       if (option.many) throw new Surprise(`several options match "${each}":\n${option.many.join('\n')}`);
       if (option.twins > 1) context.log.push(`${option.twins} options read alike for "${each}", so the first was taken: check that it is the right one`);
@@ -93,7 +98,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
   const turnDial = async (id, text, context) => {
     const wanted = Number(String(text).replace(/[^\d.+-]/g, ''));
     let dial = await page().handsOn(id, 'dialOf', id);
-    if (Number.isNaN(wanted) || dial.now == null) throw new Surprise(`${id} is a dial at ${dial.text || dial.now} (${dial.min} to ${dial.max}); give a number, or drag it`);
+    if (!/\d/.test(text) || Number.isNaN(wanted) || dial.now == null) throw new Surprise(`${id} is a dial at ${dial.text || dial.now} (${dial.min} to ${dial.max}); give a number, or drag it`);
     await page().handsOn(id, 'focus', id, true);
     const tap = async (key, times = 1) => {
       const changes = await page().handsOn(id, 'changes');
@@ -428,6 +433,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
     const { kept } = page().notes;
     const end = work === typeText ? result || id : id;
     context.typed?.add(end);
+    if (!step.here && (await page().handsOn(end, 'noteFilled', end).catch(() => false))) page().notes.typedNow.set(end, typeof step === 'object' && step.append ? null : String(step.text ?? step));
     const now = before && (await look(end));
     if (!now) return result;
     const old = kept.get(id)?.old ?? before.value;
@@ -438,7 +444,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
   const typeText = async (id, step, context) => {
     if (await page().handsOn(id, 'isNativeSelect', id)) return selectFrom(id, String(step.text), context);
     const { kind, secret } = await page().handsOn(id, 'inputKind', id);
-    const text = String(step.text);
+    const text = (kind !== 'text' && (await page().handsOn(id, 'edgeOf', id, String(step.text)))) || String(step.text);
     if (secret || isCard(text)) hide(text);
     const moment = text && !step.append && kind !== 'set' ? await page().handsOn(id, 'momentIn', text) : null;
     if (moment) {
