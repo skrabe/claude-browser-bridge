@@ -9,6 +9,7 @@ const redrawnBox = `<title>Labels</title><h1>Labels</h1><div id=box></div><scrip
 
 export const pages = {
   settings: `<title>Settings</title><h1>Notifications</h1><p><label><input type=checkbox id=men> Mentions</label></p><p>Digest <button role=switch aria-checked=true aria-label=Digest id=dig onclick="this.setAttribute('aria-checked',this.getAttribute('aria-checked')!=='true')">.</button></p><p><label>Sound <select id=snd><option>Chime<option>Bell<option>None</select></label></p><p><label>Weight <input type=range id=w min=100 max=900 value=450></label></p><fieldset><legend>Frequency</legend><label><input type=radio name=r checked> Daily</label><label><input type=radio name=r> Weekly</label></fieldset><p><label>Nickname <input id=nick value=Ana></label></p><div><span>List style</span> <div id=t role=button tabindex=0 aria-haspopup=listbox style="display:inline-block;border:1px solid;cursor:pointer">numbered ▾</div></div><div id=m style="${list}" hidden><div role=option onclick="pick(this)">numbered</div><div role=option onclick="pick(this)">bulleted</div></div><p><a href="#x" onclick="document.body.innerHTML='<h1>Other page</h1>'">Leave</a></p><script>t.onclick=()=>m.hidden=!m.hidden;const pick=o=>{t.textContent=o.textContent+' ▾';m.hidden=true}</script>`,
+  redrawnlists: `<title>Look</title><h1>Look</h1><div id=box></div><script>const all={Theme:['System','Light','Dark'],Size:['Small','Large']};const now={Theme:'System',Size:'Small'};let open='';const draw=()=>{box.innerHTML=Object.keys(all).map(n=>'<div class=row><div><div>'+n+'</div><div>Choose the '+n.toLowerCase()+' you like.</div></div><div class=pick><div class=now style="cursor:pointer" onclick="shown(\\''+n+'\\')">'+now[n]+'</div>'+(open===n?'<div class=menu>'+all[n].map(o=>'<div style="cursor:pointer" onclick="take(\\''+n+'\\',\\''+o+'\\')">'+o+'</div>').join('')+'</div>':'')+'</div></div>').join('')};const shown=n=>{open=n;draw()};const take=(n,o)=>{now[n]=o;open='';draw()};draw()</script>`,
   rowsettings: `<title>Channels</title><h1>Channels</h1><table>${['Slack', 'Mail', 'Phone'].map(name => `<tr><td>${name}</td><td><button role=switch aria-checked=false aria-label=Enabled onclick="this.setAttribute('aria-checked','true')"></button></td></tr>`).join('')}</table>`,
   reverts: `<title>Prefs</title><h1>Prefs</h1><label><input type=checkbox id=a> Alerts</label><label>Tone <select id=s><option>Soft<option>Loud</select></label><button onclick="a.checked=false;s.selectedIndex=0">Apply</button><button onclick="out.textContent='ok'">Save</button><button onclick="a.checked=false">Reset</button>${out}`,
   during: dialog({ after: "addEventListener('pointerdown',e=>{if(window.once&&e.target.textContent==='Add tag'){once=false;setTimeout(draw)}},true)" }),
@@ -82,6 +83,12 @@ export const cases = [
     await js("nick.type='password'");
     const reply = await act({ do: 'click', on: { text: 'numbered', role: 'button' } }, { do: 'click', on: { text: 'bulleted', role: 'option' } }, { do: 'type', on: 'Nickname', text: 'geheim1' }, { do: 'click', on: 'Leave' });
     ok('list', changed(reply) === 'List style: numbered -> bulleted', reply.s);
+  }],
+  ['lists that the page redraws whole are told by their title', 'redrawnlists', async ({ act, ok }) => {
+    const reply = await act({ do: 'select', on: { text: 'System', near: 'Theme' }, text: 'Dark' }, { do: 'click', on: { text: 'Small', near: 'Size' } }, { do: 'click', on: 'Large' });
+    ok('both', changed(reply) === 'Theme: System -> Dark · Size: Small -> Large', reply.s);
+    const menu = await act({ do: 'click', on: { text: 'Dark', near: 'Theme' } }, { do: 'click', on: { text: 'Large', near: 'Size' } });
+    ok('opening is no change', !/changed:/.test(menu.s), menu.s);
   }],
   ['rows ticked for a common action are no settings that were lost', 'bulk', async ({ act, ok }) => {
     const reply = await act({ do: 'check', on: { role: 'checkbox', near: 'Ana' } }, { do: 'check', on: { role: 'checkbox', near: 'Boris' } }, { do: 'click', on: 'Archive' });

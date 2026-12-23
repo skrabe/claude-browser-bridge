@@ -81,7 +81,7 @@ const forgetTab = key => {
   clearTimeout(views.get(key)?.timer);
   for (const each of [pages, tasks, views, paused, stopped, openers, shownAt, waitedFor, busySince, calm]) each.delete(key);
 };
-const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, openerFace: null, typed: null, typedIn: 0, stale: null, days: new Map(), kept: new Map(), typedNow: new Map(), scene: null, shifted: '', filled: [], last: null, usedAt: 0 });
+const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, openerFace: null, chose: null, typed: null, typedIn: 0, stale: null, days: new Map(), kept: new Map(), typedNow: new Map(), scene: null, shifted: '', filled: [], last: null, usedAt: 0 });
 const adopt = async tabId => {
   for (const [key, known] of pages) if (known.tabId === tabId) return key;
   const key = 't' + ++opened;
@@ -1690,7 +1690,7 @@ const readChoices = async (step, context, error) => {
   if (target.text != null) context.log.push(`${error.message.split('. ')[0]}; all of them were read`);
   return note(context, step.as || (target.text == null && (target.role || target.css)) || say(target), parts.map(part => part.line).join('\n\n'));
 };
-const faceOf = id => page().handsOn(id, 'faceOf', id).catch(() => null);
+const faceOf = (id, picks) => page().handsOn(id, 'faceOf', id, !!picks).catch(() => null);
 const noteChange = (context, id, before, now, kind) => {
   if (!before || !now || before.key !== now.key || (before.value === now.value && before.whole === now.whole)) return;
   const { notes } = page();
@@ -1707,16 +1707,18 @@ const noteChange = (context, id, before, now, kind) => {
 const noting = async (id, context, kind, work) => {
   if (!/^(type|select|check|click|drag|press)$/.test(kind)) return work();
   const [mine, doc] = [page(), page().doc()];
-  const before = await faceOf(id);
+  const before = await faceOf(id, kind === 'select');
   const opener = kind === 'click' && page().notes.opener !== id ? page().notes.opener : null;
   const shown = opener ? page().notes.openerFace : null;
-  if (kind === 'click') page().notes.openerFace = before?.kind === 'pick' ? before : null;
+  if (kind === 'click') Object.assign(page().notes, { chose: null, openerFace: before ? (before.kind === 'pick' ? before : null) : await faceOf(id, true) });
+  const clicked = kind === 'click' ? page().notes.openerFace : null;
   try {
     return await work();
   } finally {
     if (page() === mine && mine.doc() === doc && !mine.broken()) {
-      if (before) noteChange(context, id, before, await faceOf(id), kind);
-      if (shown) noteChange(context, opener, shown, await faceOf(opener), kind);
+      if (before) noteChange(context, id, before, await faceOf(id, before.picks), kind);
+      const now = shown && (await faceOf(opener, true));
+      if (now && (!shown.picks || page().notes.chose === opener || now.value === clicked?.value)) noteChange(context, opener, shown, now, kind);
     }
   }
 };
@@ -1724,7 +1726,7 @@ const changesNow = async (context, screen) => {
   const lines = [];
   for (const each of context.changes.values()) {
     if (each.tab === here().tab && page() && page().doc() === each.doc) {
-      const now = await faceOf(each.id);
+      const now = await faceOf(each.id, each.picks);
       if (now?.key === each.key) Object.assign(each, { value: now.value, whole: now.whole });
       if (each.value === each.from) continue;
     }
@@ -1902,6 +1904,7 @@ const act = async (kind, id, step, context, bad, met) => {
   const opener = page().notes.opener;
   const choice = kind === 'click' && opener && opener !== id && opener.split('e')[0] === id.split('e')[0] ? await page().handsOn(id, 'choiceIn', id, opener).catch(() => null) : null;
   page().notes.opener = kind === 'click' ? id : null;
+  page().notes.chose = choice ? opener : null;
   await stake(context, nameOf(id, step.on), step.button === 'right' ? 'contextmenu' : 'click', step.again);
   context.open.slipped = false;
   if (kind === 'click' && step.button === 'right' && !step.at) await page().handsOn(id, 'center', id).catch(() => {});

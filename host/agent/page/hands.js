@@ -411,15 +411,25 @@
     if (one && two && one !== two) return false;
     return !node.classList.length || !other.classList.length ? node.classList.length === other.classList.length : [...node.classList].some(name => other.classList.contains(name));
   });
-  const notePlace = (id, element) => {
+  const pathTo = element => {
     const steps = [];
     let single = true;
     for (let node = element; node.parentElement && node !== document.body; node = node.parentElement) {
       if (node !== element && repeatedAmong(node)) single = false;
       steps.unshift({ tag: node.tagName, at: [...node.parentElement.children].indexOf(node), of: node.parentElement.childElementCount });
     }
-    standsAt.set(id, single && document.body.contains(element) ? steps : null);
+    return document.body.contains(element) ? { steps, single } : null;
   };
+  const follow = ({ steps, single }) => {
+    let node = document.body;
+    for (const [depth, { tag, at, of }] of steps.entries()) {
+      if (steps.length - depth <= 3 && node.childElementCount !== of) return null;
+      node = node.children[at];
+      if (node?.tagName !== tag || (single && depth < steps.length - 1 && repeatedAmong(node))) return null;
+    }
+    return node;
+  };
+  const notePlace = (id, element) => standsAt.set(id, (path => (path?.single ? path : null))(pathTo(element)));
   const prime = ids => {
     for (const id of ids) {
       if (!standsAt.has(id)) standsAt.set(id, null);
@@ -429,16 +439,9 @@
     }
   };
   const inItsPlace = (id, record) => {
-    const steps = standsAt.get(id);
-    if (!steps || !record.name) return null;
-    let node = document.body;
-    for (const [depth, { tag, at, of }] of steps.entries()) {
-      if (steps.length - depth <= 3 && node.childElementCount !== of) return null;
-      const next = node.children[at];
-      if (next?.tagName !== tag) return null;
-      if (depth < steps.length - 1 && repeatedAmong(next)) return null;
-      node = next;
-    }
+    const path = standsAt.get(id);
+    const node = path && record.name ? follow(path) : null;
+    if (!node) return null;
     const item = controls().find(each => each.element === node);
     if (!item || item.role !== record.role || clean(item.name) !== clean(record.name) || (node.getAttribute('href') || '') !== record.href || T.stoodBeside(node, record)) return null;
     return [...node.parentElement.children].some(other => other !== node && controls().some(each => each.element === other && each.role === item.role && each.name === item.name)) ? null : node;
@@ -1899,14 +1902,36 @@
     return own || (around && /^(radio|checkbox)$/.test(around.type) ? around : null);
   };
   const ARROWS = /[\s▾▼▿⌄˅🞃]+$/u;
-  const faceOf = id => {
-    const element = alive(id);
+  const titleBefore = element => {
+    for (let node = element, climbs = 0; node && climbs < 5 && !/^(BODY|MAIN|HTML|FORM)$/.test(node.tagName); node = T.composedParent(node), climbs++) {
+      for (let before = node.previousElementSibling; before; before = before.previousElementSibling) {
+        const lines = SKIP_TAGS.has(before.tagName) || !visible(before) ? [] : (before.innerText || '').split('\n').map(clean).filter(line => /\p{L}/u.test(line));
+        if (lines.length === 1) return low(before.textContent) === low(lines[0]) ? clean(before.textContent) : lines[0];
+        if (lines.length) return lines.length < 4 ? lines[0] : leadOf(element);
+      }
+    }
+    return '';
+  };
+  const pickedAt = new Map();
+  const faceOf = (id, picks) => {
+    let element;
+    try {
+      element = alive(id);
+    } catch (error) {
+      const was = pickedAt.get(id);
+      const now = was?.path && follow(was.path);
+      const face = now && visible(now) ? pickFace(now, id, true) : null;
+      if (face && face.name === was.name) return face;
+      throw error;
+    }
     const told = text => clip(clean(text), 40);
     const field = fieldIn(element);
     const holder = tickHolder(element);
     const named = (source, name) => {
       const role = kindOf(source) || roleOf(source);
-      const twins = controls().filter(item => item.element !== source && item.role === role && clean(item.name) === clean(name)).length;
+      const title = name.length > 40 ? titleBefore(source.closest('label') || source) : '';
+      if (title && low(name).startsWith(low(title))) name = title;
+      const twins = controls().filter(item => !T.composedContains(item.element, source) && !T.composedContains(source, item.element) && item.role === role && clean(item.name) === clean(name)).length;
       const place = twins ? T.rowContext(source, name) || T.sectionOf(source, name) : '';
       return told(name.replace(/[\s:*]+$/, '')) + (place && low(place) !== low(name) ? ` (${told(place)})` : '');
     };
@@ -1926,13 +1951,19 @@
     if (roleOf(element) === 'slider') return { key: id, kind: 'slider', name: named(element, nameOf(element, 'slider') || leadOf(element)), value: told(element.getAttribute('aria-valuetext') || (element.tagName === 'INPUT' ? element.value : element.getAttribute('aria-valuenow')) || '') };
     if (field) return isSecret(field) || /^(file|submit|button|reset|image|hidden)$/.test(field.type) ? null : { key: id, kind: 'text', name: named(field, nameOf(field, roleOf(field)) || leadOf(field)), value: told(field.value), whole: field.value };
     if (element.isContentEditable) return { key: id, kind: 'text', name: named(element, clean(element.getAttribute('aria-label')) || leadOf(element)), value: told(element.innerText), whole: clean(element.innerText) };
+    const face = pickFace(element, id, picks);
+    if (face) pickedAt.set(id, { path: face.name ? pathTo(element) : null, name: face.name });
+    return face;
+  };
+  const pickFace = (element, id, picks) => {
+    const told = text => clip(clean(text), 40);
     const text = (element.innerText || '').trim();
-    if (!/^(listbox|menu|true)$/.test(element.getAttribute('aria-haspopup') || '') && !element.hasAttribute('aria-expanded') && roleOf(element) !== 'combobox' && !ARROWS.test(text)) return null;
+    if (!picks && !/^(listbox|menu|true)$/.test(element.getAttribute('aria-haspopup') || '') && !element.hasAttribute('aria-expanded') && roleOf(element) !== 'combobox' && !ARROWS.test(text)) return null;
     const value = clean(text).replace(ARROWS, '');
     if (value.length > 60) return null;
     const label = T.textOfIds(element, 'aria-labelledby') || clean(element.getAttribute('aria-label')) || clean(element.labels?.[0]?.innerText);
-    const own = label && clean(label.replace(ARROWS, '').replace(value, '')) ? label.replace(value, '') : leadOf(element);
-    return { key: id, kind: 'pick', name: told(own.replace(/[\s:*]+$/, '')), value: told(value) };
+    const own = label && clean(label.replace(ARROWS, '').replace(value, '')) ? label.replace(value, '') : titleBefore(element) || leadOf(element);
+    return { key: id, kind: 'pick', picks: !!picks, name: told(own.replace(/[\s:*]+$/, '')), value: told(value) };
   };
 
   const OPTION = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem],li';
@@ -3040,7 +3071,7 @@
         const element = alive(id);
         const field = fieldIn(element);
         if (!field?.matches('input,textarea') || /^(checkbox|radio|range)$/.test(field.type)) {
-          const face = visible(element) || tickHolder(element) ? faceOf(id) : null;
+          const face = visible(element) || tickHolder(element) ? faceOf(id, true) : null;
           own.push(tickHolder(element) || element);
           return [id, face && { value: face.value, name: face.name }];
         }

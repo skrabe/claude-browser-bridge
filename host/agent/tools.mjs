@@ -92,7 +92,7 @@ export const TOOLS = [
   {
     name: 'act',
     annotations: { title: 'Run steps in a page', readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-    description: `Run a plan in the page, then return the screen it ends on, with ids (only what changed, if the page is the same). So a read at the end is needed only for text off screen or a long table.
+    description: `Run a plan in the page, then return the screen it ends on, with ids (only what changed, if the page is the same). "changed:" in it names every control your steps set, with its old and new value. So a read at the end is needed only for text off screen or a long table.
 The plan runs without you until it finishes or something surprises it, so write as far ahead as you can reason, across pages too. One long plan beats many short ones: a wrong guess stops safely and shows you the screen.
 The steps are described at "do", the ways to name a control at "on". For the same steps on several things use each, for several pages at once tabs.
 Every step already waits for the page to settle and for its requests to finish, so a bare wait {secs} only loses time.
