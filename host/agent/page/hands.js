@@ -1443,6 +1443,7 @@
     }
     return '';
   };
+  const hinted = element => !!element.placeholder && !element.labels?.length && !element.hasAttribute('aria-label') && !element.hasAttribute('aria-labelledby');
   const fields = scope => {
     const out = [];
     const seen = new Set();
@@ -1468,7 +1469,7 @@
       else if (isSlider(element)) out.push({ q: questionOf(element, role), t: 'slide', done: true, opt: true, id: idOf({ element, role, name: nameOf(element, role) }), v: element.getAttribute('aria-valuenow') });
       else if (element.matches('textarea,[contenteditable=true],[contenteditable=""],input:not([type=submit],[type=button],[type=file],[type=search],[type=image],[type=reset])')) {
         const described = (element.getAttribute('aria-describedby') || '').split(' ').map(id => (id && document.getElementById(id)?.innerText) || '').join(' ');
-        out.push({ q: questionOf(element, role), t: DATE_TYPES.has(element.type) ? 'set' : 'text', kind: element.type, done: !!(element.value ?? element.textContent), id: idOf({ element, role, name: nameOf(element, role) }), v: element.value ?? clean(element.innerText), opt: !element.required && element.getAttribute('aria-required') !== 'true', hint: clean((element.placeholder || '') + ' ' + described) });
+        out.push({ q: [questionOf(element, role), hinted(element) ? leadOf(element) : ''].filter(Boolean).join(' '), t: DATE_TYPES.has(element.type) ? 'set' : 'text', kind: element.type, done: !!(element.value ?? element.textContent), id: idOf({ element, role, name: nameOf(element, role) }), v: element.value ?? clean(element.innerText), opt: !element.required && element.getAttribute('aria-required') !== 'true', hint: clean((element.placeholder || '') + ' ' + described) });
       }
       else if (element.getAttribute('aria-haspopup') === 'listbox' || role === 'combobox') out.push({ q: T.groupLabel(element) || questionOf(element, role), t: 'pick', done: false, opt: true, id: idOf({ element, role, name: nameOf(element, role) }), v: clean(element.innerText) });
     }

@@ -17,6 +17,8 @@ export const pages = {
   deafroute: `<title>Routes</title><main id=m></main><script>const go=()=>{const id=location.hash.slice(2);if(id||!m.innerHTML)m.innerHTML='<h1>'+(id?'Patient '+id:'All patients')+'</h1>'};onhashchange=go;go()</script>`,
   drawn: `<title>Drawn</title><style>.custom-checkbox{width:16px;height:16px;border:1px solid}.checked{background:#00f}label{cursor:pointer;display:flex}</style><h1>Interests</h1><div id=app></div><label>Notes (optional)</label><input id=n><script>const on={Jobs:true,School:false,Events:false};function draw(){app.innerHTML=Object.keys(on).map(k=>'<label class="checkbox-row" data-k="'+k+'"><div class="custom-checkbox'+(on[k]?' checked':'')+'"></div><span>'+k+'</span></label>').join('')}document.addEventListener('click',e=>{const k=e.target.closest('[data-k]')?.dataset.k;if(k){on[k]=!on[k];draw()}});draw()</script>`,
   moved: `<title>Moved</title><main id=m></main><button onclick="n+=2;draw()">More</button><script>let n=7;function draw(){m.innerHTML='<div><button data-n='+n+'>Friends '+n+'</button><button>Work 3</button></div>'}draw()</script>`,
+  sessions: `<title>Sessions</title><style>.row{border:1px solid;cursor:auto}.sum{cursor:pointer;padding:6px;display:flex;gap:8px}</style><main><h2>Security</h2><h3>Sessions</h3><div class=list>${['Chrome on Mac', 'Safari on iPhone', 'Edge on Windows', 'Chrome on Linux'].map(name => `<div class=row><div class=sum data-do=open data-n="${name}"><div>▣</div><div><div>${name}</div><div>Austin, TX, US · 2w ago</div></div><button data-do=revoke>Revoke access</button></div></div>`).join('')}</div><p id=out></p></main><script>document.addEventListener('click',e=>{const t=e.target.closest('[data-do]');if(t)out.textContent+=t.dataset.do+' '+(t.dataset.n||'')+'; '})</script>`,
+  contact: `<title>Invoice</title><main><h1>New invoice</h1><form><div><div>To *</div><div><input id=to placeholder="Search contacts..."></div></div><div><div>Title</div><div><input id=ti placeholder="Optional title"></div></div></form></main>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -78,5 +80,13 @@ export const cases = [
     const id = /\[(e\d+)\] button "Friends 7"/.exec(first.s)?.[1];
     const reply = await act({ do: 'click', on: 'More' }, { do: 'click', on: id });
     ok('followed or told', /Plan finished|In its place now: \[e\d+\] button "Friends 9"/.test(reply.s), reply.s);
+  }],
+  ['a row holding its own button is clicked by its words', 'sessions', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'click', on: { text: 'Chrome on Linux', role: 'clickable' } }, { do: 'click', on: { text: 'Safari on iPhone', role: 'clickable' } });
+    ok('both', (await js('out.textContent')) === 'open Chrome on Linux; open Safari on iPhone; ', reply.s);
+  }],
+  ['form finds a field by the words above it when its name is only a hint', 'contact', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'form', answers: [{ q: 'To', a: 'Cloud' }, { q: 'Title', a: 'Work' }] });
+    ok('filled', (await js('to.value + ti.value')) === 'CloudWork', reply.s);
   }],
 ];

@@ -736,6 +736,10 @@
     }
     return null;
   };
+  const stillIn = (element, row) => {
+    for (let node = element, climbs = 0; node && climbs < 9 && !/^(BODY|MAIN|NAV|HTML)$/.test(node.tagName); node = composedParent(node), climbs++) if (isRepeated(node) && rowLabel(node) === row) return true;
+    return false;
+  };
   const rowContext = (element, ownName) => {
     if (element.type === 'radio' || element.type === 'checkbox' || explicitRole(element) === 'radio') {
       const label = groupLabel(element);
@@ -1882,7 +1886,7 @@
       const known = store.byElement.get(element);
       if (known) {
         const onlyOne = FIELD_ROLES.has(entry.role) && !partial && !!name && known.name === name && same.get(entry.role + name) === 1;
-        const recycled = !onlyOne && !isItself(known, name, href) && !entry.plain && known.role !== 'scroll' && known.row && row && known.row !== row && (known.href !== href || known.name === name || known.name !== name && known.attribute !== facts.attribute) && repeats(element) && !isEdited(known, row, element, name);
+        const recycled = !onlyOne && !isItself(known, name, href) && !entry.plain && known.role !== 'scroll' && known.row && row && known.row !== row && (known.href !== href || known.name === name || known.name !== name && known.attribute !== facts.attribute) && repeats(element) && !stillIn(element, known.row) && !isEdited(known, row, element, name);
         if (!recycled) {
           unindex(known);
           Object.assign(known, facts);
@@ -2580,7 +2584,7 @@
       if (isItself(record, name, element.getAttribute('href') || '')) return element;
       const [short, long] = [row || '', record.row].map(text => text.replace(/…$/, '')).sort((one, other) => one.length - other.length);
       if (short.length >= 12 && long.startsWith(short) && !/[\p{L}\p{N}]/u.test(long[short.length] || ' ')) return element;
-      const moved = row !== record.row && repeats(element) && !isEdited(record, row, element, name);
+      const moved = row !== record.row && repeats(element) && !stillIn(element, record.row) && !isEdited(record, row, element, name);
       const wordy = text => letters(text.replace(record.role === 'tab' ? /\d+/g : /[([]\s*\d[^()[\]]*[)\]]/g, ' '));
       const counts = /\p{L}/u.test(name) && wordy(name) === wordy(record.name) && ![...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && wordy(nameOf(other, record.role)) === wordy(name));
       if (row && moved && !counts && letters(name) !== letters(record.name)) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
