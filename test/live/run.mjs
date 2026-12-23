@@ -37,6 +37,7 @@ const server = http.createServer((request, response) => {
   if (request.method === 'POST') {
     request.resume();
     posted.push(path);
+    if (path.endsWith('/refused')) response.statusCode = 429;
     return response.end('ok');
   }
   const body = pages.get(path);
@@ -69,6 +70,22 @@ const lane = async number => {
     socket.close();
     return answer.result?.result?.value ?? JSON.stringify(answer).slice(0, 300);
   };
+  const blocked = async (url, work) => {
+    const list = await (await fetch(browser.cdp + '/json')).json();
+    const socket = new WebSocket(list.find(each => each.type === 'page' && each.url.endsWith(url)).webSocketDebuggerUrl);
+    await new Promise(done => (socket.onopen = done));
+    let id = 0;
+    const send = (method, params) => socket.send(JSON.stringify({ id: ++id, method, params }));
+    socket.onmessage = event => /"Page.frameNavigated"/.test(event.data) && /about:blank/.test(event.data) && send('Input.setIgnoreInputEvents', { ignore: false });
+    send('Page.enable', {});
+    send('Input.setIgnoreInputEvents', { ignore: true });
+    try {
+      return await work();
+    } finally {
+      send('Input.setIgnoreInputEvents', { ignore: false });
+      setTimeout(() => socket.close(), 200);
+    }
+  };
   const clear = async () => {
     const list = await (await fetch(browser.cdp + '/json')).json();
     for (const each of list) if (each.type === 'page' && each.url.startsWith('http')) await fetch(`${browser.cdp}/json/close/${each.id}`).catch(() => {});
@@ -87,7 +104,7 @@ const lane = async number => {
       return reply;
     };
     const tools = {
-      HOME, AWAY, posted, call, shut,
+      HOME, AWAY, posted, call, shut, blocked,
       act: (...steps) => call('act', { steps }),
       find: query => call('find', { queries: [query] }),
       look: (args = {}) => call('look', args),

@@ -85,7 +85,7 @@ export const cases = [
   }],
   ['a menu choice the page did not take is told, and no other', 'menus', async ({ act, ok }) => {
     const dead = (await act({ do: 'click', on: { text: 'Nobody', which: 1 } }, { do: 'click', on: { text: 'Contacts only' } })).s;
-    ok('dead is told', /"Contacts only" was clicked and its list closed, but \[e\d+\] still shows "Nobody"/.test(dead), dead.slice(0, 700));
+    ok('dead is told', /"Contacts only" was clicked and its list closed, but e\d+ still shows "Nobody"/.test(dead), dead.slice(0, 700));
     const slow = await act({ do: 'click', on: { text: 'Nobody', which: 3 } }, { do: 'click', on: { text: 'Contacts only' } });
     ok('slow is quiet', !/did not take/.test(slow.s) && /Contacts only/.test(slow.s), slow.s.slice(0, 500));
     const good = (await act({ do: 'click', on: { text: 'Nobody', which: 2 } }, { do: 'click', on: { text: 'Everyone' } })).s;

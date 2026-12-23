@@ -529,6 +529,18 @@
     }
     return '';
   };
+  let offered = null;
+  const opening = id => {
+    const element = alive(id);
+    offered = { at: performance.now(), element, opens: element.matches('[aria-haspopup]:not([aria-haspopup=false]),[aria-expanded],[role=combobox]'), known: new Set(world().all.filter(each => each.matches(OPTION) && visible(each))) };
+  };
+  const justOffered = (list, target) => {
+    if (!offered?.opens || target.near || target.in || !list.some(item => LISTED.test(item.role)) || performance.now() - offered.at > 20_000) return list;
+    const fresh = list.filter(item => LISTED.test(item.role) && !offered.known.has(item.element));
+    if (fresh.length) return fresh;
+    const due = performance.now() - offered.at < 1500 && offered.element.isConnected && offered.element.getAttribute('aria-expanded') === 'true' && !world().all.some(each => each.matches(OPTION) && !offered.known.has(each) && visible(each));
+    return due ? list.filter(item => !LISTED.test(item.role)) : list;
+  };
   const narrow = (list, target) => {
     if (target.label) list = list.filter(item => low(leadOf(item.element)) === low(target.label));
     if (target.in) {
@@ -768,7 +780,7 @@
       }
     }
     if (target.is) list = list.filter(item => states[target.is]?.(item.element));
-    list = narrow(list, target);
+    list = narrow(justOffered(list, target), target);
     list = list.filter(item => !(item.role === 'draggable' && list.some(other => other.role === 'clickable' && other !== item && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
     list = list.filter(item => !list.some(other => other !== item && T.composedContains(other.element, item.element) && plain(other.name) === plain(item.name) && (other.role !== 'clickable' || item.role === 'clickable')));
     list = list.filter(item => !(item.role === 'clickable' && list.some(other => other !== item && other.role !== 'clickable' && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
@@ -973,7 +985,8 @@
     if (root.tagName === 'IFRAME') return apartFrames(document).length === 1 && apartFrames(document)[0] === root;
     return root.matches('body,main,[role=main],section,div,article') && apartFrames(root).length > 0;
   };
-  const frameText = (max, links) => (apart() && innerWidth * innerHeight > 60000 ? clip(laidOut(document.body, links), max) : null);
+  const isFrame = id => alive(id).tagName === 'IFRAME' && !sameOriginDocument(alive(id));
+  const frameText = (max, links, small) => (apart() && (small || innerWidth * innerHeight > 60000) ? clip(laidOut(document.body, links), max) : null);
   const frameWords = () => (apart() ? pageText() : null);
   const blank = () => {
     if (!/html/.test(document.contentType) || !document.body) return false;
@@ -1091,6 +1104,11 @@
       } catch {}
       if (condition.id && condition.is) found = found.filter(item => states[condition.is]?.(item.element));
       holds = found.length > 0;
+      if (!holds && condition.css != null && condition.text != null && !condition.role && !condition.near && !condition.in && !condition.is) {
+        const boxes = [document.documentElement, document.body, ...world().all].filter(element => element?.matches(condition.css) && visible(element));
+        const words = boxes.map(element => low(element.matches('html,body') ? pageText() : element.innerText || '')).join('\n');
+        holds = [condition.text, ...alternatives(condition.text)].some(text => words.includes(low(text)));
+      }
       if (!holds && condition.in && condition.text != null && !condition.role && !condition.near && !condition.is) {
         const held = heldIn(condition.in);
         holds = [condition.text, ...alternatives(condition.text)].some(text => held.includes(low(text)));
@@ -1106,6 +1124,27 @@
       holds = wanted.some(text => within(page, text) || (!month(text) && !!flat(text) && flat(page).includes(flat(text)))) || controls().some(item => wanted.some(text => low(text) && within(low(item.name), text)));
     }
     return condition.gone ? !holds : holds;
+  };
+  const inField = text => {
+    const found = [text, ...alternatives(text)].map(low).filter(Boolean);
+    return controls().filter(item => isField(item) && found.some(words => low(shownIn(item.element)).includes(words))).slice(0, 4).map(describe);
+  };
+  const keyTarget = target => {
+    let found = [];
+    pool = hiddenControls();
+    try {
+      found = candidates(target).filter(item => pool.some(each => each.element === item.element));
+    } catch {} finally {
+      pool = null;
+    }
+    if (found.length !== 1 || found[0].element.disabled) return '';
+    const [{ element }] = found;
+    element.focus({ preventScroll: true });
+    return element.getRootNode().activeElement === element ? idOf(found[0]) : '';
+  };
+  const center = id => {
+    const element = alive(id);
+    if (reachBox(element).bottom > innerHeight * 0.6) element.scrollIntoView({ block: 'center', behavior: 'instant' });
   };
   const TROUBLE = /error|problem|fail|invalid|incorrect|wrong|required|must |cannot|can.t|could ?n.t|unable|denied|missing|please|not (found|allowed|valid|available|saved)|already (exists|in use|taken)|too (long|short|many|large)|expired|enter a|select a|choose a|fehler|ungültig|pflichtfeld|bitte (geben|wählen|füllen)|erreur|obligatoire|veuillez|errore|obbligatori|obligatorio|selecciona|verplicht/i;
   const FAILED = /error|danger|invalid|fail|critical/i;
@@ -2727,7 +2766,7 @@
   };
 
   globalThis.pageHands = {
-    guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 

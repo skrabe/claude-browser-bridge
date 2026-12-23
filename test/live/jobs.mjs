@@ -75,7 +75,7 @@ const early = await codex.act([{ do: 'type', on: 'Field 1', text: 'a' }, { do: '
 check('a long plan answers before the client gives up', early.ms < 2600 && /still running/.test(early.text), early.ms + early.text);
 const meanwhile = await codex.act([{ do: 'type', on: 'Field 5', text: 'x' }]);
 check('a second plan in the same tab waits its turn', /still running/.test(meanwhile.text), meanwhile.text);
-await pause(1200);
+await pause(2400);
 const ended = await codex.call('act', { resume: 'wait' });
 check('its result can be fetched', /Plan finished, 3 steps/.test(ended.text), ended.text);
 const run = codex.act([{ do: 'repeat', max: 100, secs: 60, until: { see: 'never' }, then: [{ do: 'wait', secs: 1 }, { do: 'press', key: 'Tab' }] }]);

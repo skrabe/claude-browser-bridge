@@ -300,6 +300,12 @@ export function createPage({ link, tabId, ids }) {
       throw Object.assign(new Error(`${id} is gone from the page: its frame loaded another page`), { fromPage: true });
     });
   };
+  const force = async id => {
+    await handsOn(id, 'isText', id);
+    await counted(worldOf(id) || (await mainWorld()), callOf('pageHands', 'forceClick', [id])).catch(error => {
+      if (error.fromPage || error.code || !MOVED.test(error.message)) throw error;
+    });
+  };
   const owns = id => {
     const [, prefix, digits] = /^(f\d+)?e(\d+)$/.exec(id) || [];
     if (prefix) return [...prefixes.values()].includes(prefix);
@@ -1382,7 +1388,7 @@ export function createPage({ link, tabId, ids }) {
   const mutationsInFrames = async () => (await eachFrame('changes')).join(',');
 
   return {
-    mend, arrival, title, doc: paperDoc, broken: () => broken,
+    mend, arrival, title, doc: paperDoc, broken: () => broken, unblock: () => broken?.code === 'dialog' && (broken = null),
     sending: () => sending, pressed: () => pressed, keysSent: () => keysSent, startStep: () => ((sending = null), (pressed = 0), (keysSent = 0)), epoch,
-    settleHome, wasEndless, paper, wake, rest, scrollBy, botCheck, mutationsInFrames, tabId, cdp, prepare, owns, alone: () => worlds.size < 2, run, url: () => run('location.href'), mutations: () => run('pageReader.mutations()'), settle: (...limits) => run(`pageReader.settle(${limits.join(', ')})`), hands, handsOn, eachFrame, eachOf, framesUnder, readPage, discover, learn, press, choose, hover, drag, slide, ready, pointOf, chord, type, paste, cursor, events, watchUser, stopWatching, userActions, screenshot, loaded, go, upload, forgetPointer: () => (pointer = null), dropAim, script, holdPrint, toPdf, back, warnedLeaving, pending, hearFrame, heard, listened, revive, reload, object, useFingers: on => (fingers = on), isPaper, shrunk: () => shrunk, stepOff, pressSpot, rollPaper };
+    settleHome, wasEndless, paper, wake, rest, scrollBy, botCheck, mutationsInFrames, tabId, cdp, prepare, owns, alone: () => worlds.size < 2, run, url: () => run('location.href'), mutations: () => run('pageReader.mutations()'), settle: (...limits) => run(`pageReader.settle(${limits.join(', ')})`), hands, handsOn, force, eachFrame, eachOf, framesUnder, readPage, discover, learn, press, choose, hover, drag, slide, ready, pointOf, chord, type, paste, cursor, events, watchUser, stopWatching, userActions, screenshot, loaded, go, upload, forgetPointer: () => (pointer = null), dropAim, script, holdPrint, toPdf, back, warnedLeaving, pending, hearFrame, heard, listened, revive, reload, object, useFingers: on => (fingers = on), isPaper, shrunk: () => shrunk, stepOff, pressSpot, rollPaper };
 }

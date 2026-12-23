@@ -101,7 +101,7 @@ const forgetTab = key => {
   clearTimeout(views.get(key)?.timer);
   for (const each of [pages, tasks, views, paused, stopped, openers, shownAt, waitedFor, busySince, calm]) each.delete(key);
 };
-const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, days: new Map(), filled: [], last: null, usedAt: 0 });
+const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, stale: null, days: new Map(), filled: [], last: null, usedAt: 0 });
 const adopt = async tabId => {
   for (const [key, known] of pages) if (known.tabId === tabId) return key;
   const key = 't' + ++opened;
@@ -525,6 +525,8 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
     if (!found.n && !maybe && !target.id && revealed < 10 && awake() - begun > (revealed ? 120 : 350) && (revealed || found.still > 120)) {
       revealed++;
       hidden = await hiddenAnywhere(target);
+      const key = hidden && act === 'press' && (await page().hands('keyTarget', target).catch(() => ''));
+      if (key) return key;
       if (hidden?.host && hidden.n === 1 && (hosts.get(hidden.host) || 0) < 2 && (await bringUp(hidden.host, target))) {
         hosts.set(hidden.host, (hosts.get(hidden.host) || 0) + 1);
         begun = awake();
@@ -569,6 +571,7 @@ const isSensor = path => {
   const parts = path.split('/').filter(Boolean);
   return parts.length > 3 && parts.filter(part => /[a-z]/.test(part) && /[A-Z]/.test(part) && !/^[A-Z]?[a-z]+([A-Z][a-z]+)*$/.test(part)).length >= Math.ceil(parts.length / 2);
 };
+const REPORTS = /\/(monitoring|sentry|envelope|heartbeats?|keepalive|ping|diagnostics|perf(ormance)?|stats|usage|impressions?|insights|client-?(logs?|errors?|events?))(\/|$)/i;
 const isMedia = url => /\.(ts|m4s|mp4|m4a|m4v|webm|aac|mp3|m3u8|mpd|vtt)$/i.test(url.split(/[?#]/)[0]);
 const TORN = /EMPTY_RESPONSE|CONNECTION_(RESET|CLOSED|ABORTED)|TIMED_OUT|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|HTTP2|QUIC/;
 const siteOf = url => {
@@ -585,6 +588,7 @@ const sentOf = (seen, from, inner) => {
   const status = new Map(seen.filter(each => each.method === 'Network.responseReceived').map(each => [each.params.requestId, each.params.response.status]));
   const refused = new Set(seen.filter(each => each.method === 'Network.loadingFailed' && each.params.corsErrorStatus).map(each => each.params.requestId));
   const failed = new Map(seen.filter(each => each.method === 'Network.loadingFailed' && !each.params.canceled).map(each => [each.params.requestId, each.params.errorText || 'failed']));
+  const loaded = new Set(seen.filter(each => each.method === 'Network.requestWillBeSent' && each.params.type === 'Document' && status.get(each.params.requestId) < 400).map(each => each.params.loaderId));
   const sent = [];
   for (const { method, params } of seen) {
     if (method !== 'Network.requestWillBeSent' || /^(GET|HEAD|OPTIONS)$/.test(params.request.method) || TRACKING.test(pathOf(params.request.url)) || isSensor(pathOf(params.request.url))) continue;
@@ -592,7 +596,7 @@ const sentOf = (seen, from, inner) => {
     const near = siteOf(params.request.url) === siteOf(from) || (!!inner && params.request.url.startsWith(inner));
     if (!near && (answer || !/^(XHR|Fetch|Document)$/.test(params.type || '') || !TORN.test(broke || ''))) continue;
     if (refused.has(params.requestId) || (near && /BLOCKED_BY_CLIENT/.test(broke || ''))) continue;
-    sent.push({ text: `${params.request.method} ${near ? '' : new URL(params.request.url).host}${pathOf(params.request.url)}`, status: answer, failed: broke });
+    sent.push({ text: `${params.request.method} ${near ? '' : new URL(params.request.url).host}${pathOf(params.request.url)}`, status: answer, failed: broke, own: params.type === 'Ping' || REPORTS.test(pathOf(params.request.url)) || (params.type !== 'Document' && loaded.has(params.loaderId)) });
   }
   return sent;
 };
@@ -736,8 +740,8 @@ const note = (context, key, value) => {
   }
 };
 const recordSent = (context, sent) => {
-  for (const { text, status, failed } of sent) {
-    const line = `${text} ${status || (failed ? '(connection broke)' : '(no answer yet)')}`;
+  for (const { text, status, failed, own } of sent) {
+    const line = `${text} ${status || (failed ? '(connection broke)' : '(no answer yet)')}${own && status >= 400 ? ' (a request the page makes by itself, so the plan went on)' : ''}`;
     context.sent.set(line, (context.sent.get(line) || 0) + 1);
   }
 };
@@ -816,8 +820,11 @@ const logic = {
   },
   async expect(step, context) {
     if (await until(step.see, step.secs || 2)) return;
-    if (step.maybe) context.log.push(`did not see ${J(step.see)}`);
-    else throw new Surprise(step.see?.gone ? `${J({ ...step.see, gone: undefined })} should be gone but is still there` : `expected ${J(step.see)} but it is not there`);
+    if (step.maybe) return void context.log.push(`did not see ${J(step.see)}`);
+    const words = typeof step.see === 'string' ? step.see : !step.see.gone && !step.see.role && !step.see.near && !step.see.in && step.see.text;
+    const fields = words ? await page().hands('inField', words).catch(() => []) : [];
+    if (fields.length) throw new Surprise(`expected ${J(step.see)}, but it stands only in a field: ${fields.join(', ')}. To check a field: {do:"expect", see:{text:${J(words)}, in:"its id"}}, or read it`);
+    throw new Surprise(step.see?.gone ? `${J({ ...step.see, gone: undefined })} should be gone but is still there` : `expected ${J(step.see)} but it is not there`);
   },
   async form(step, context) {
     const mine = task();
@@ -1034,7 +1041,7 @@ const logic = {
   },
   async press(step, context) {
     const mutations = await page().mutations();
-    const id = step.on ? await resolve(step.on, context, { maybe: step.maybe, secs: step.secs }) : null;
+    const id = step.on ? await resolve(step.on, context, { maybe: step.maybe, secs: step.secs, do: 'press' }) : null;
     if (step.on && !id) return void context.log.push(`skipped: no ${say(targetOf(step.on))} to press ${step.key} in`);
     const met = await meet(id, context);
     if (id) await page().handsOn(id, 'focus', id, true);
@@ -1240,12 +1247,15 @@ const reachSafely = async (work, context, id) => {
   for (let attempt = 0; ; attempt++) {
     try {
       const { moved, over } = (await work()) || {};
-      if (over) context.log.push(`${id} moved away while it was clicked and then left the page, so the click may have missed it: check that it did what you wanted`);
+      if (over) {
+        context.open.slipped = true;
+        context.log.push(`${id} moved away while it was clicked and then left the page, so the click may have missed it: check that it did what you wanted`);
+      }
       else if (moved) context.log.push(`the page moved while clicking: the first click landed on ${moved === 'empty space' ? moved : J(moved)}, then ${id} was clicked`);
       return;
     } catch (error) {
       if (!error.code && /drawn outside the window/.test(error.message)) {
-        await page().handsOn(id, 'forceClick', id);
+        await page().force(id);
         context.log.push(`the page draws ${id} outside the window, so it was clicked by script`);
         return;
       }
@@ -1889,6 +1899,37 @@ const onPaper = async (step, context) => {
 };
 const DOUBLE_CLICK = 520;
 let drawnAt = {};
+const readTarget = step => {
+  const parts = ['which', 'near', 'in', 'is', 'role'].filter(part => step[part] != null);
+  return step.on && !isId(step.on) && parts.length ? { ...targetOf(step.on), ...Object.fromEntries(parts.map(part => [part, step[part]])) } : step.on;
+};
+const CHANGES = /^(click|type|select|check|press|drag|upload)$/;
+const beforeReads = async (step, later) => {
+  if (!CHANGES.test(step.do)) return null;
+  const reads = [];
+  for (const next of later) {
+    if (next.do !== 'read' || !next.on || reads.length > 3) break;
+    reads.push(next);
+  }
+  const texts = new Map();
+  for (const next of reads) {
+    const on = readTarget(next);
+    const found = /\{\{/.test(J(on)) ? null : await pickAnywhere(wantedFor('read', on)).catch(() => null);
+    const text = found?.n === 1 && found.id ? await page().handsOn(found.id, 'valueOf', found.id, { links: !!next.links, max: next.max }).catch(() => undefined) : undefined;
+    if (text !== undefined) texts.set(J(targetOf(on)), text);
+  }
+  return texts.size ? { texts, kind: step.do, at: awake(), cursor: await page().cursor() } : null;
+};
+const answersLate = async (differs, { at, cursor }, room = 1300) => {
+  for (const end = Math.max(at + room, awake() + 600); awake() < end; await wait(80)) {
+    halted();
+    if (!(await differs().catch(() => true))) continue;
+    for (const limit = awake() + 3000; awake() < limit && (await loading(cursor)); ) await wait(50);
+    await page().settle(60, 900).catch(() => {});
+    return true;
+  }
+  return false;
+};
 const wantedFor = (kind, on) => {
   if (on && /^(type|select|drag)$/.test(kind)) {
     const target = targetOf(on);
@@ -1901,6 +1942,7 @@ const wantedFor = (kind, on) => {
 };
 const one = async (step, context) => {
   const kind = step.do;
+  const asked0 = kind === 'read' ? readTarget(step) : null;
   const allChosen = here().allChosen;
   if (!/^(read|wait|expect|js)$/.test(kind)) here().allChosen = kind === 'press' && /^(control|ctrl|cmd|command|meta)\+a$/i.test(String(step.key).trim()) ? 'all' : '';
   if (kind === 'read' && !step.on && step.in) {
@@ -1937,7 +1979,8 @@ const one = async (step, context) => {
     const drop = !step.by && !step.onto && [step.to, step.at].find(Array.isArray);
     step = { ...step, on: { point: step.from }, from: undefined, ...(drop && { by: [drop[0] - step.from[0], drop[1] - step.from[1]], to: undefined, at: undefined }) };
   }
-  if (step.on?.point) {
+  const { point } = step.on || {};
+  if (point) {
     const spot = await page().hands('atPoint', step.on.point);
     if (!spot) throw new Surprise(`${J(step.on.point)} is outside the window`);
     step = { ...step, on: spot.id, at: spot.at };
@@ -1953,7 +1996,7 @@ const one = async (step, context) => {
     context.open.script = true;
     let answer = await evaluate(step.code, { replMode: true, returnByValue: false });
     if (/Illegal return/.test(answer.exceptionDetails?.exception?.description || '')) answer = await evaluate(`(async () => { ${step.code} })()`);
-    if (answer.result?.type === 'function') answer = await evaluate(`(${step.code.trim().replace(/;+$/, '')})()`);
+    if (answer.result?.type === 'function') answer = await page().cdp('Runtime.callFunctionOn', { objectId: answer.result.objectId, functionDeclaration: 'function() { return this(); }', awaitPromise: true, returnByValue: true, userGesture: true }, undefined, { limit: 20_000 });
     if (answer.result?.subtype === 'promise' && answer.result.objectId) answer = await page().cdp('Runtime.awaitPromise', { promiseObjectId: answer.result.objectId, returnByValue: true }, undefined, { limit: 20_000 });
     else if (answer.result?.objectId) answer = await page().cdp('Runtime.callFunctionOn', { objectId: answer.result.objectId, functionDeclaration: 'function() { return this; }', returnByValue: true }, undefined, { limit: 20_000 });
     context.open.script = false;
@@ -2028,8 +2071,20 @@ const one = async (step, context) => {
   }
   if (kind === 'read') {
     try {
-      let text = (await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : await contentOf(id, { links: !!step.links, max: step.max });
-      if (/^e/.test(id) && (await page().handsOn(id, 'holdsFrames', id))) {
+      const stale = page().notes.stale?.texts.get(J(targetOf(asked0)));
+      const read = async () => ((await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : contentOf(id, { links: !!step.links, max: step.max }));
+      if (stale !== undefined) await spinnerGone();
+      let text = await read();
+      if (stale !== undefined && text === stale) {
+        if (await answersLate(async () => (await read()) !== stale, page().notes.stale)) text = await read();
+        if (text === stale) context.log.push(`${step.as || say(targetOf(step.on))} reads the same as before the ${page().notes.stale.kind}`);
+      }
+      const inner = /^e/.test(id) && (await page().handsOn(id, 'isFrame', id));
+      if (inner) {
+        await page().learn();
+        const parts = (await page().eachOf(await page().framesUnder(id), 'frameText', step.max || 6000, !!step.links, true)).map(unmarked).filter(Boolean);
+        if (parts.length) text = parts.join('\n');
+      } else if (/^e/.test(id) && (await page().handsOn(id, 'holdsFrames', id))) {
         await page().learn();
         text = [text, ...(await page().eachFrame('frameText', step.max || 6000, !!step.links)).map(unmarked)].filter(Boolean).join('\n');
       }
@@ -2150,6 +2205,10 @@ const one = async (step, context) => {
   }
   try {
     await act(kind, id, step, context, bad, met).catch(async error => {
+      if (point && !error.delivered && /gone from the page/.test(error.message)) {
+        const now = await page().hands('atPoint', point);
+        if (now) return act(kind, now.id, { ...step, on: now.id, at: now.at }, context, bad, null);
+      }
       if (error.delivered || !step.on || isId(step.on) || !/is covered by|gone from the page|was reused for|is now in |has no visible area/.test(error.message)) throw error;
       await stillness();
       const now = await resolve(step.on, context, { ...step, maybe: true });
@@ -2197,9 +2256,12 @@ const act = async (kind, id, step, context, bad, met) => {
   const choice = kind === 'click' && opener && opener !== id && opener.split('e')[0] === id.split('e')[0] ? await page().handsOn(id, 'choiceIn', id, opener).catch(() => null) : null;
   page().notes.opener = kind === 'click' ? id : null;
   await stake(context, nameOf(id, step.on), step.button === 'right' ? 'contextmenu' : 'click', step.again);
+  context.open.slipped = false;
+  if (kind === 'click' && step.button === 'right' && !step.at) await page().handsOn(id, 'center', id).catch(() => {});
+  if (kind === 'click') await page().handsOn(id, 'opening', id).catch(() => {});
   try {
     if (step.force) {
-      await page().handsOn(id, 'forceClick', id);
+      await page().force(id);
       context.log.push('clicked by script (force), not with the mouse');
     } else await pressSafely(id, context, { at: step.at, text: typeof targetOf(step.on)?.text === 'string' ? targetOf(step.on).text : null, button: /^(right|middle)$/.test(step.button) ? step.button : 'left', count: step.double ? 2 : 1 });
     if (context.touched.has(id)) drawnAt = { id, time: Date.now() };
@@ -2273,11 +2335,12 @@ const act = async (kind, id, step, context, bad, met) => {
   if (choice && !after.moved) {
     let lost = true;
     for (const end = Date.now() + 700; lost && Date.now() < end; await wait(100)) lost = await page().handsOn(id, 'choiceLost', id, opener, choice.shown).catch(() => false);
-    if (lost) context.log.push(`"${choice.picked}" was clicked and its list closed, but [${opener}] still shows "${choice.shown}": the page did not take the choice`);
+    if (lost) context.log.push(`"${choice.picked}" was clicked and its list closed, but ${opener} still shows "${choice.shown}": the page did not take the choice`);
   }
-  const failed = after.sent.find(each => each.status >= 400);
+  const failed = after.sent.find(each => each.status >= 400 && !each.own);
   if (failed && context.left) await page().settle(250, 900).catch(() => {});
   if (failed && context.left) throw Object.assign(new Surprise(`the server answered ${failed.status} to ${failed.text}`), { delivered: true });
+  if (context.open.slipped && context.next && !QUIET.test(context.next.do) && !after.moved && !after.sent.length) throw Object.assign(new Surprise(`the click on ${say(targetOf(step.on))} may have missed, and the next step would change something. Check on the screen whether it did its work`), { delivered: true });
   if (state && !state.once && !after.moved) {
     const now = await page().handsOn(id, 'tick', id).catch(() => null);
     if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}`), { delivered: true });
@@ -2549,7 +2612,7 @@ const interview = async (step, context) => {
         throw Object.assign(new Surprise(`"${label}" was pressed once and the site has not answered yet; it was not pressed again. ${unknown(label)}`), { doubt: receipt });
       }
       closeReceipt(context);
-      const refused = then.sent.find(each => each.status >= 400);
+      const refused = then.sent.find(each => each.status >= 400 && !each.own);
       if (refused) throw Object.assign(new Surprise(`the server answered ${refused.status} to ${refused.text}; "${label}" was not pressed again`), { delivered: true });
       const what = then.sent.length ? 'was sent and answered' : 'was pressed';
       if (step.until) throw Object.assign(new Surprise(`"${label}" ${what}, but ${J(step.until)} did not appear; it was not pressed again`), { delivered: true });
@@ -2609,6 +2672,56 @@ const stillTyped = async (context, last) => {
   mine.notes.typed = null;
   context.log.push(`the page emptied ${typed.id} again after "${typed.text.slice(0, 40)}" was typed; check that it was taken, or type it again`);
 };
+const BOX = /blocks it until answered/;
+const openBox = async () => (await link.call('getDialog', { tabId: page().tabId })).dialog;
+const closeBox = async (box, accept, text) => {
+  await link.call('handleDialog', { tabId: page().tabId, accept, ...(text != null ? { promptText: text } : {}) });
+  if (box.type !== 'beforeunload' || !accept) return;
+  await wait(200);
+  await page().mend();
+  await page().loaded();
+};
+const answerBox = async (step, context) => {
+  const end = awake() + (step.secs ?? (step.maybe ? 1 : 3)) * 1000;
+  let box = await openBox();
+  while (!box && awake() < end) {
+    halted();
+    await wait(50);
+    box = await openBox();
+  }
+  if (!box) {
+    if (step.maybe) return void context.log.push('no box of the browser opened, so there was none to answer');
+    throw new Surprise('no box of the browser (alert, confirm, prompt) opened. For a dialog the page draws itself, click its button');
+  }
+  const said = `${box.type}${box.message ? ` "${oneLine(box.message)}"` : ''}`;
+  const words = typeof step.see === 'object' ? step.see.text : step.see;
+  const stop = why => {
+    throw Object.assign(new Surprise(`${why}. A dialog is open and blocks it until answered`), { delivered: true, held: true });
+  };
+  if (words && !String(words).split('|').some(part => String(box.message).toLowerCase().includes(part.trim().toLowerCase()))) stop(`the page asks something else than ${J(words)}: ${said}`);
+  if (step.accept === undefined && step.text === undefined && box.type !== 'alert') stop(`the page asks ${said}, and the step does not say accept:true or accept:false`);
+  const accept = step.accept ?? true;
+  page().unblock();
+  const cursor = await page().cursor();
+  const since = Date.now();
+  const listed = link.call('getUserTabs', {});
+  listed.catch(() => {});
+  await closeBox(box, accept, step.text);
+  page().unblock();
+  context.log.push(`${said} was ${box.type === 'alert' ? 'closed' : accept ? 'accepted' : 'declined'}`);
+  keep(context, { kind: 'end' });
+  try {
+    const after = await aftermath({ shown: -1, inner: null, activity: null, cursor, url: await page().url(), mutations: await page().mutations() });
+    recordSent(context, after.sent);
+    context.log.push(...(await landed(after.downloads)));
+    const failed = after.sent.find(each => each.status >= 400 && !each.own);
+    if (failed && context.left) throw Object.assign(new Surprise(`the server answered ${failed.status} to ${failed.text}`), { delivered: true });
+    const key = after.windows.length ? await followPopup(after.windows, listed, since) : null;
+    if (key) context.log.push(`a new tab opened, now on ${key}`);
+  } catch (error) {
+    if (!BOX.test(error.message) || context.next?.do !== 'dialog') throw error;
+  }
+};
 const steps = async (list, context) => {
   for (let index = 0; index < list.length; index++) {
     if (context.limit?.over) throw new Surprise('out of time');
@@ -2620,7 +2733,7 @@ const steps = async (list, context) => {
       error.where = { step, rest: list.slice(index + 1), refused: !!error.halted };
       throw error;
     }
-    const inner = { ...context, left: list.length - index - 1, next: list[index + 1], routine: step.routine };
+    const inner = { ...context, top: false, left: list.length - index - 1, next: list[index + 1], routine: step.routine };
     const home = here().tab;
     const before = page()?.doc();
     if (dev.active(page()) && /^(click|type|select|check|press|goto|back|upload|drag|hover|form|js|script|reload|device|tab)$/.test(step.do)) context.marks.push({ sequence: await dev.mark(page()), name: trailOf(step) });
@@ -2630,14 +2743,26 @@ const steps = async (list, context) => {
         if (missing.length) throw new Surprise(`the routine needs ${missing.map(name => `{${name}}`).join(' and ')} here. Give it with act {resume:"retry", values:{${missing.map(name => `"${name}":"…"`).join(', ')}}}`);
         step = ready;
       }
-      if (!QUIET.test(step.do)) await stillTyped(context, true);
+      if (!QUIET.test(step.do) && step.do !== 'dialog') await stillTyped(context, true);
+      if (step.do === 'dialog') {
+        await answerBox(step, inner);
+        context.count.done++;
+        continue;
+      }
       await stillThatDay(step.do);
+      const stale = page() && CHANGES.test(step.do) ? await beforeReads(step, list.slice(index + 1)) : undefined;
+      const last = context.top && index === list.length - 1 && page() && CHANGES.test(step.do) && !step.enter ? { at: awake(), cursor: await page().cursor(), text: await page().hands('screenText').catch(() => null) } : null;
+      if (stale !== undefined) page().notes.stale = stale;
       for (;;) {
         page()?.startStep();
         try {
           await one(step, inner);
           break;
         } catch (error) {
+          if (inner.next?.do === 'dialog' && BOX.test(error.message) && (page()?.sending() || page()?.pressed() || page()?.keysSent() || /^(js|goto|back|forward|reload)$/.test(step.do))) {
+            closeReceipt(inner);
+            break;
+          }
           if (error.deaf) {
             closeReceipt(inner);
             await hearAgain(step, inner);
@@ -2654,6 +2779,10 @@ const steps = async (list, context) => {
         }
       }
       if (inner.rowOf) await page().handsOn(inner.rowOf, 'settleRow').catch(() => {});
+      if (last?.text != null && here().tab === home && before === page()?.doc()) {
+        const text = step.do === 'select' ? await page().hands('screenText').catch(() => null) : last.text;
+        await answersLate(async () => (await page().hands('screenText')) !== text, last, 1100);
+      }
     } catch (error) {
       if (error.where) {
         error.where.rest.push(...list.slice(error.where.interrupted ? index : index + 1));
@@ -2797,7 +2926,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   if (!list.length) throw new Error('give steps, a routine or resume');
   if (!paused.get(here().tab)?.doubt) paused.delete(here().tab);
   if (lesson) lesson.calls++;
-  const context = { touched: new Set(), watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
+  const context = { top: true, touched: new Set(), watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
   here().marks = context.marks;
   let head;
   let plain = false;
@@ -2823,13 +2952,13 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
     if (trouble) head = `${start}. ${explain({ trouble, doubt, proof, fields, half, last })}${rest.length ? ` (${rest.length} later steps are kept.)` : ''}`;
     else if (doubt || held) head = `${start}${rest.length ? ` (${rest.length} later steps are kept.)` : ''}`;
     else head = `${start}\n${context.count.done ? 'Everything before it ran. ' : ''}${delivered ? 'That click did reach the page, so resume will not repeat it. ' : refused ? 'Resume goes on without asking them again. ' : ''}${step?.do === 'form' ? 'The form step remembers its answers. ' : ''}To carry on from here: act {resume:"retry", steps:[${error.choices ? 'the same step on the right one' : 'what clears the problem'}]}${later}.`;
-    asked = /dialog is open|blocks it until answered/.test(error.message);
+    asked = BOX.test(error.message);
     if (asked) head += '\nAnswer it with the dialog tool.';
   }
   const { begun: files } = page() ? await link.call('begunDownloads', { tabId: page().tabId }).catch(() => ({ begun: [] })) : { begun: [] };
   context.log.push(...(await landed(files)));
   if (context.sent.size && !dev.active(page())) context.log.push('sent: ' + [...context.sent].map(([line, count]) => line + (count > 1 ? ` x${count}` : '')).join(', '));
-  if (context.log.length) head += '\nNotes: ' + context.log.join('; ');
+  if (context.log.length) head += '\nNotes: ' + unmarked(context.log.join('; '));
   if (Object.keys(context.notes).length) head += '\nRead:\n' + Object.entries(fitted(context.notes)).map(([key, value]) => `- ${key}: ${Array.isArray(value) ? '\n' + value.map(each => '   * ' + inset(each, '     ')).join('\n') : inset(value === '' ? '(empty)' : value, '  ')}`).join('\n');
   if (plain || asked || !page()) return [{ type: 'text', text: head }, ...context.images];
   try {
@@ -2964,14 +3093,9 @@ const handlers = {
   },
   async dialog({ accept, text }) {
     const { tabId } = page();
-    const first = (await link.call('getDialog', { tabId })).dialog;
+    const first = await openBox();
     if (!first) return withLead('No dialog is open.', show(await picture()));
-    await link.call('handleDialog', { tabId, accept, ...(text != null ? { promptText: text } : {}) });
-    if (first.type === 'beforeunload' && accept) {
-      await wait(200);
-      await page().mend();
-      await page().loaded();
-    }
+    await closeBox(first, accept, text);
     const more = [];
     for (let round = 0, dialog = null; round < 12; round++) {
       await wait(more.length ? 60 : 30);

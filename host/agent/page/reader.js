@@ -2112,7 +2112,8 @@
       const { out, added, removed } = diffLines(before, all, Math.abs(scroll - store.lastScroll) > 4);
       if (!added && !removed) {
         mode = 'same';
-        const redrawn = !back && [...store.restyled].some(element => {
+        const redrawn = !back && [...store.restyled].flatMap(element => [element, element.parentElement]).some(element => {
+          if (!element) return false;
           if (!element.isConnected || /^(HTML|BODY|INPUT|TEXTAREA|SELECT|BUTTON)$/.test(element.tagName) || !element.checkVisibility()) return false;
           const box = intersect(boxOf(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
           return widthOf(box) * heightOf(box) > 2500;
