@@ -27,8 +27,13 @@ export const pages = {
   hidden: `<title>Layers</title><style>${float}</style><div id=app></div><script>const draw=open=>{app.innerHTML='<div style="cursor:pointer" onclick="1">Typography</div><button onclick="draw(true)">Rename</button>'+(shown?'<div class=back><div class=box role=dialog aria-modal=true aria-label="Rename layer"><input aria-label=Name><button onclick="draw(false)">Cancel</button></div></div>':'')};draw(false)</script>`,
   slowroute: routes("await fetch('HOME/climbsteps/slow');show(name)"),
   lateroute: routes("setTimeout(()=>show(name),900)"),
+  longroute: routes("await fetch('HOME/climbsteps/slower');show(name)"),
+  chainroute: routes("await fetch('HOME/climbsteps/slow');await new Promise(go=>setTimeout(go,300));await fetch('HOME/climbsteps/slow');show(name)"),
+  partroute: routes("document.querySelector('nav').dataset.on=name;v.querySelector('h1').textContent=name;await fetch('HOME/climbsteps/slow');show(name)"),
+  waitroute: routes("setTimeout(()=>show(name),1800)"),
   deadroute: routes("if(name==='visits')show(name)"),
   slow: response => setTimeout(() => response.end('ok'), 2200),
+  slower: response => setTimeout(() => response.end('ok'), 5000),
   twice: redrawnBox + "document.addEventListener('click',e=>{const b=e.target.closest('input');if(b)on[b.name]=!on[b.name]});document.addEventListener('change',e=>{on[e.target.name]=!on[e.target.name];draw()})</script>",
   early: redrawnBox + "document.addEventListener('click',e=>{if(e.target.closest('label'))draw()});document.addEventListener('change',e=>{on[e.target.name]=e.target.checked;draw()})</script>",
   stubborn: `<title>Plan</title><label><input type=checkbox id=a> Alerts</label><script>a.addEventListener('change',()=>setTimeout(()=>a.checked=false,20))</script>`,
@@ -143,7 +148,7 @@ export const cases = [
     const reply = await act({ do: 'click', on: 'Rename' }, { do: 'click', on: id });
     ok('said', stopped(reply) && /the dialog "Rename layer" is open and covers the page \(buttons: Cancel e\d+\)/.test(reply.s) && !/is gone from the page/.test(reply.s), reply.s);
   }],
-  ...['slowroute', 'lateroute'].map(page => [`goto between hash routes waits for the new view (${page})`, page, async ({ act, HOME, ok }) => {
+  ...['slowroute', 'lateroute', 'longroute', 'chainroute', 'partroute', 'waitroute'].map(page => [`goto between hash routes waits for the new view (${page})`, page, async ({ act, HOME, ok }) => {
     const reply = await act({ do: 'goto', url: `${HOME}/climbsteps/${page}#/visits` }, { do: 'read', on: 'table', as: 'table' });
     ok('new view', /table: visits name/.test(reply.s) && !/still shows/.test(reply.s), reply.s);
   }]),

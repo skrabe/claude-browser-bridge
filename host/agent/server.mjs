@@ -2096,8 +2096,20 @@ const IN_PAGE = '(() => { const name = decodeURIComponent(location.hash.slice(1)
 const stillThere = async (before, context) => {
   const now = await page().url().catch(() => before.url);
   if (now === before.url || page().doc() !== before.doc || !before.text || (await page().run(IN_PAGE).catch(() => true))) return;
-  if (await answersLate(async () => (await page().hands('screenText')) !== before.text, before, 1100)) return;
-  if (!(await page().hands('busyWith').catch(() => ''))) context.log.push('the address changed, but the page still shows the same as before it; if it should not, use reload');
+  const running = () => loading(before.cursor).catch(() => false);
+  const still = async () => (await page().hands('screenText').catch(() => null)) === before.text;
+  const end = awake() + 10_000;
+  let active = '';
+  for (let quiet = awake() + 2000; awake() < Math.min(quiet, end); await wait(80)) {
+    halted();
+    if (!(await still())) {
+      while (awake() < end && (await running())) await wait(50);
+      return void (await page().settle(60, 900).catch(() => {}));
+    }
+    active = (await running()) ? 'a request' : await page().hands('busyWith').catch(() => '');
+    if (active) quiet = Math.max(quiet, awake() + 1000);
+  }
+  context.log.push(active ? 'the address changed, but after 10 s the page is still loading and shows the same as before it; use wait {see} with what you expect' : 'the address changed, but the page still shows the same as before it; if it should not, use reload');
 };
 const isBare = step => step.do === 'read' && step.on == null && step.in == null && !step.links && !step.max;
 const steps = async (list, whole) => {
