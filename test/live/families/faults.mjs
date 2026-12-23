@@ -43,9 +43,9 @@ export const cases = [
     ok('without text it says so and types nothing', (await values(js, 'c')) === '' && /type needs "text"/.test(none.s), (await values(js, 'c')) + none.s.slice(0, 300));
   }],
   ['a step that does not exist presses nothing', 'form', async ({ act, js, ok }) => {
-    for (const kind of ['fill', 'submit', 'focus', 'clear']) {
+    for (const kind of ['tap', 'submit', 'focus', 'clear', 'fill']) {
       const reply = await act({ do: kind, on: 'Send order' });
-      ok(kind, (await js('hits.length')) === 0 && /no step /.test(reply.s), (await js('hits.join()')) + reply.s.slice(0, 200));
+      ok(kind, (await js('hits.length')) === 0 && (kind === 'fill' ? /type needs "text".*Nothing was done/ : /no step /).test(reply.s), (await js('hits.join()')) + reply.s.slice(0, 200));
     }
   }],
   ['steps without what they need say what is missing', 'form', async ({ act, js, ok }) => {
