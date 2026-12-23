@@ -100,7 +100,7 @@ export const cases = [
     ok('row', /row: .*Metformin.*500 mg/.test(row.s.replace(/\n/g, ' ')) && !/row:.*Lisinopril/.test((row.s.split('Read:')[1] || '').split('\n(')[0]), row.s);
     ok('says so', /nothing with "Metformin" is marked as a row/.test(row.s), row.s);
     const menu = await act({ do: 'click', on: '⋯ Metformin' }, { do: 'read', on: { role: 'menu' }, as: 'menu' });
-    ok('menu', /menu: Refill now\s+Stop taking/.test(menu.s), menu.s);
+    ok('menu', /menu: \[e\d+\] Refill now\s+\[e\d+\] Stop taking/.test(menu.s), menu.s);
     const click = await act({ do: 'click', on: { role: 'row', text: 'Metformin' }, secs: 0.5 });
     ok('click strict', stopped(click), click.s);
   }],
@@ -185,7 +185,7 @@ export const cases = [
     ok('states', /total: off/.test(reply.s) && /weekly: on/.test(reply.s) && /slack: on/.test(reply.s) && /mail: off/.test(reply.s), reply.s);
     const all = await act({ do: 'read', on: 'main', as: 'all' });
     const text = (all.s.split('Read:')[1] || '').split('\n(')[0];
-    ok('marks', /Slack \[x\]/.test(text) && /Mail \[ \]/.test(text) && /Push \[x\]/.test(text) && /Phone \[ \]/.test(text) && /Fax \[x\]/.test(text) && /\[ \] Include total/.test(text) && (text.match(/\[[x ]\]/g) || []).length === 8, text);
+    ok('marks', /Slack \[e\d+\] \[x\]/.test(text) && /Mail \[e\d+\] \[ \]/.test(text) && /Push \[e\d+\] \[x\]/.test(text) && /Phone \[e\d+\] \[ \]/.test(text) && /Fax \[e\d+\] \[x\]/.test(text) && (text.match(/\[e\d+\]/g) || []).length === 8 && /\[ \] Include total/.test(text) && (text.match(/\[[x ]\]/g) || []).length === 8, text);
   }],
   ['a fixed layout is back in its place after a click deep in it', 'shifted', async ({ act, js, ok }) => {
     const reply = await act({ do: 'click', on: { css: '#low' } });
