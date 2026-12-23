@@ -1480,7 +1480,8 @@ const beforeReads = async (step, later) => {
   return texts.size ? { texts, kind: step.do, at: awake(), cursor: await page().cursor() } : null;
 };
 const answersLate = async (differs, { at, cursor }, room = 1300) => {
-  for (const end = Math.max(at + room, awake() + 600); awake() < end; await wait(80)) {
+  const least = Math.max(at + room, awake() + 600);
+  for (const most = least + 3000; awake() < least || (awake() < most && (await loading(cursor))); await wait(80)) {
     halted();
     if (!(await differs().catch(() => true))) continue;
     for (const limit = awake() + 3000; awake() < limit && (await loading(cursor)); ) await wait(50);
@@ -1658,6 +1659,19 @@ const typeAt = async (id, step, context, { met, bad }) => {
   if (/^e/.test(id) && !after.moved && !after.changed && !after.sent.length && !after.downloads.length && !after.windows.length) context.log.push(`the page did not react to typing in ${id} and pressing Enter, so it may not have kept the value`);
   return context.left ? newProblems(bad, context) : undefined;
 };
+const readEach = async (step, target, context) => {
+  const texts = [];
+  const missing = [];
+  for (const text of target.text.split('|').map(part => part.trim()).filter(Boolean)) {
+    const apart = { ...context, notes: {}, looping: false, mute: true, log: [] };
+    await one({ ...step, as: 'rows', on: { ...target, text }, maybe: true }, apart);
+    if (apart.notes.rows) texts.push(...String(apart.notes.rows).split(/\n\n(?=[^\n]*:\n)/).filter(each => !texts.includes(each)));
+    else missing.push(text);
+  }
+  if (!texts.length && !step.maybe) throw new Surprise(`no ${target.role} with any of "${target.text}" appeared`);
+  if (missing.length) context.log.push(`no ${target.role} with ${missing.map(each => `"${each}"`).join(', ')}`);
+  return note(context, step.as || say(target), texts.join('\n\n'));
+};
 const withIds = context => !context.looping && !context.mute;
 const readAt = async (id, step, context, asked) => {
   try {
@@ -1665,8 +1679,10 @@ const readAt = async (id, step, context, asked) => {
     const read = async () => ((await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : contentOf(id, { links: !!step.links, max: step.max, ids: withIds(context) }));
     if (stale !== undefined) await spinnerGone();
     let text = await read();
-    if (stale !== undefined && text === stale) {
-      if (await answersLate(async () => (await read()) !== stale, page().notes.stale)) text = await read();
+    const typed = /^type\b/.test(page().notes.stale?.kind);
+    const bare = value => (typed ? String(value).replace(/\[[^\]\n]*\]/g, '[]') : value);
+    if (stale !== undefined && bare(text) === bare(stale)) {
+      if (await answersLate(async () => bare(await read()) !== bare(stale), page().notes.stale, typed ? 800 : undefined)) text = await read();
       if (text === stale) context.log.push(`${step.as || say(targetOf(step.on))} reads the same as before the ${page().notes.stale.kind}`);
     }
     const inner = /^e/.test(id) && (await page().handsOn(id, 'isFrame', id));
@@ -1704,7 +1720,7 @@ const faceOf = (id, picks) => page().handsOn(id, 'faceOf', id, !!picks).catch(()
 const noteChange = (context, id, before, now, kind) => {
   if (!before || !now || before.key !== now.key || (before.value === now.value && before.whole === now.whole)) return;
   const { notes } = page();
-  const key = `${here().tab} ${page().doc()} ${now.key}`;
+  const key = `${here().tab} ${page().doc()} ${now.url} ${now.key}`;
   const old = context.changes.get(key);
   context.changes.delete(key);
   const from = old?.from ?? before.value;
@@ -1736,13 +1752,17 @@ const changesNow = async (context, screen) => {
   const lines = [];
   for (const each of context.changes.values()) {
     if (each.tab === here().tab && page() && page().doc() === each.doc) {
-      const now = await faceOf(each.id, each.picks);
-      if (now?.key === each.key) Object.assign(each, { value: now.value, whole: now.whole });
+      let now = await faceOf(each.id, each.picks);
+      if (!now && each.name && each.kind !== 'text') now = await page().hands('faceNamed', each.name, each.kind).then(face => face && { ...face, key: each.key }).catch(() => null);
+      if (now?.key === each.key && now.url === each.url) Object.assign(each, { value: now.value, whole: now.whole });
       if (each.value === each.from) continue;
     }
     const at = each.kind === 'text' && screen ? screen.indexOf(`[${each.id}] `) : -1;
     if (at >= 0 && screen.slice(at, at + 400).split('\n')[0].includes(` = "${String(each.whole).slice(0, 20)}`)) continue;
-    const [from, to] = [each.from, each.value].map(value => scrub(value)).map(value => (value.length > 40 ? value.slice(0, 40) + '…' : value || '(empty)'));
+    const both = [each.from, each.value].map(value => scrub(value));
+    const alike = [...both[0]].findIndex((letter, at) => letter !== both[1][at]);
+    const skip = both[0] && both[1] ? Math.max(0, (alike < 0 ? both[0].length : alike) - 15) : 0;
+    const [from, to] = both.map(value => (skip > 24 ? '…' + value.slice(skip) : value)).map(value => (value.length > 40 ? value.slice(0, 40) + '…' : value || '(empty)'));
     lines.push(`${each.name ? `${each.name}: ` : ''}${from} -> ${to}`);
   }
   return lines.length ? `changed: ${lines.slice(0, 20).join(' · ')}${lines.length > 20 ? ` · and ${lines.length - 20} more` : ''}` : '';
@@ -1792,6 +1812,7 @@ const one = async (step, context) => {
     if (paper) return note(context, step.as || 'PDF', paperText({ ...paper, pages: paper.pages.map(each => theirs(unmarked(each))) }, step.max || 8000));
   }
   if (kind === 'read' && (step.links || step.max) && !step.on) step = { ...step, on: 'main' };
+  if (kind === 'read' && asked0?.which == null && /^(row|listitem|article)$/.test(asked0?.role) && /[^|\s]\|[^|\s]/.test(asked0.text)) return readEach(step, asked0, context);
   await popupOver(context);
   if (page() && !/^(goto|tab|tabs|back|wait|handoff|learn|repeat)$/.test(kind)) await page().ready(3000);
   if (step.page || step.dialog) await expected(step);
@@ -2011,7 +2032,7 @@ const act = async (kind, id, step, context, bad, met) => {
   } else if (!text && !context.touched.has(id) && !after.changed && !after.sent.length && !after.downloads.length) {
     if (FULL.test(known.get(id)?.name || targetOf(step.on)?.text || '')) return void context.log.push('fullscreen did not start: the browser allows it only for the tab in front. The page works the same without it');
     context.log.push('a click had no visible effect');
-    if (context.left && !(await dev.heard(page(), context.marks.at(-1))) && !(await page().handsOn(id, 'isPicked', id).catch(() => false))) {
+    if (context.left && !context.onlyReads && !(await dev.heard(page(), context.marks.at(-1))) && !(await page().handsOn(id, 'isPicked', id).catch(() => false))) {
       const beside = await page().handsOn(id, 'neighbours', id).catch(() => null);
       throw Object.assign(new Surprise('the click landed but nothing on the page changed' + (beside ? `. ${say(targetOf(step.on))} is plain text, not a control${beside.length ? '. Controls beside it:\n' + beside.join('\n') : ''}` : '')), { delivered: true });
     }
@@ -2142,7 +2163,7 @@ const UNDOES = /\b(all|none|deselect|unselect|uncheck|toggle|enable|disable|on|o
 const lookKept = async () => {
   const out = { values: {}, seen: {} };
   for (const [frame, ids] of Map.groupBy(page().notes.kept.keys(), frameOf)) {
-    const { values, ...rest } = await page().handsOn(ids[0], 'holdings', ids);
+    const { values, ...rest } = await page().handsOn(ids[0], 'holdings', ids, ids.map(id => page().notes.kept.get(id).name));
     Object.assign(out.values, values);
     out.seen[frame] = rest;
   }
@@ -2238,7 +2259,7 @@ const steps = async (list, whole) => {
       error.message = forWhom(item) + error.message;
       throw error;
     }
-    const inner = { ...context, top: false, final: context.top && index === list.length - 1, left: list.length - index - 1, next: list[index + 1], routine: step.routine, number };
+    const inner = { ...context, top: false, final: context.top && index === list.length - 1, left: list.length - index - 1, next: list[index + 1], onlyReads: list.slice(index + 1).every(each => QUIET.test(each.do)), routine: step.routine, number };
     const home = here().tab;
     const before = page()?.doc();
     if (dev.active(page()) && /^(click|type|select|check|press|goto|back|upload|drag|hover|form|js|script|reload|device|tab)$/.test(step.do)) context.marks.push({ sequence: await dev.mark(page()), name: trailOf(step) });
@@ -2256,7 +2277,7 @@ const steps = async (list, whole) => {
       }
       await stillThatDay(step.do);
       const stale = page() && CHANGES.test(step.do) ? await beforeReads(step, list.slice(index + 1)) : undefined;
-      const last = context.top && index === list.length - 1 && page() && CHANGES.test(step.do) && !step.enter ? { at: awake(), cursor: await page().cursor(), text: await page().hands('screenText').catch(() => null) } : null;
+      const last = context.top && (index === list.length - 1 || /^(look|find)$/.test(list[index + 1].do)) && page() && CHANGES.test(step.do) && !step.enter ? { at: awake(), cursor: await page().cursor(), text: await page().hands('screenText').catch(() => null) } : null;
       if (stale) stale.kind += ` in step ${number}`;
       if (stale !== undefined) page().notes.stale = stale;
       if (step.double && page()) page().notes.opener = null;
@@ -2493,7 +2514,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   if (context.sent.size && !dev.active(page())) context.log.push('sent: ' + [...context.sent].map(([line, numbers]) => line + (numbers.length > 1 ? ` x${numbers.length}` : '') + (list.length > 1 ? ` (${stepsIn(numbers)})` : '')).join(', '));
   const notes = signed(context, list.length > 1);
   let read = '';
-  if (Object.keys(context.notes).length) read = '\nRead:\n' + Object.entries(fitted(context.notes)).map(([key, value]) => `- ${key}: ${Array.isArray(value) ? '\n' + value.map(each => '   * ' + inset(each, '     ')).join('\n') : inset(value === '' ? '(empty)' : value, '  ')}`).join('\n');
+  if (Object.keys(context.notes).length) read = '\nRead:\n' + Object.entries(fitted(context.notes)).map(([key, value]) => `- ${key}: ${Array.isArray(value) ? '\n' + value.map((each, at) => (at && String(each).length > 120 && unlabelled(each) === unlabelled(value[at - 1]) ? `   * ${/^[^:\n]{0,60}: /.exec(each)?.[0] || ''}(the same as the one above)` : '   * ' + inset(each, '     '))).join('\n') : inset(value === '' ? '(empty)' : value, '  ')}`).join('\n');
   const whole = changed => `${head}${notes.length || changed ? '\nNotes: ' + unmarked([...notes, changed].filter(Boolean).join('; ')) : ''}${read}`;
   if (plain || asked || !page()) {
     return [{ type: 'text', text: whole(context.changes.size && page() && !page().broken() && !asked ? await changesNow(context) : '') }, ...context.images];
@@ -2509,13 +2530,21 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   }
 };
 
+const unlabelled = text => String(text).replace(/^[^:\n]{0,60}: /, '');
 const signed = ({ log, bounds }, several) => {
   let last = 0;
-  return log.map((line, index) => {
-    const number = several ? bounds.findLast(([from]) => from <= index)?.[1] || 0 : 0;
+  const all = log.map((line, index) => ({ line, number: several ? bounds.findLast(([from]) => from <= index)?.[1] || 0 : 0 }));
+  const same = Map.groupBy(all, each => each.line);
+  return [...same.values()].map(each => {
+    const numbers = [...new Set(each.map(({ number }) => number))];
+    const [{ line, number }] = each;
+    if (numbers.length > 1) {
+      last = 0;
+      return `${stepsIn(numbers)}: ${line}`;
+    }
     const fresh = number && number !== last;
     last = number;
-    return fresh ? `step ${number}: ${line}` : line;
+    return `${fresh ? `step ${number}: ` : ''}${line}${each.length > 1 ? ` ×${each.length}` : ''}`;
   });
 };
 const sinceLast = context => {

@@ -2348,7 +2348,9 @@
       });
     };
     const redrawn = node => node?.nodeType === 1 && !node.matches('[role=alert],[role=status],[aria-live]') && (!!node.querySelector('input:not([type=hidden]),select,textarea') || node.querySelectorAll(CONTROL_SELECTOR).length > 2);
-    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected && !redrawn(node.deref())).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
+    const news = node => node?.nodeType !== 1 || /toast|snack|notif|alert|message|flash|banner/i.test(node.getAttribute('class') || '') || node.matches('[role=alert],[role=status],[aria-live]');
+    const part = node => node?.nodeType === 1 && (node.matches('[role=option],[role=listbox],[role=menu],[role=menuitem],li,ul') || !!node.querySelector('h1,h2,h3,h4,[role=heading],[role=option],button,a[href],[role=button]'));
+    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected && !redrawn(node.deref()) && (news(node.deref()) || !part(node.deref()))).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
     store.journal = [];
     return [...new Set(vanished)].slice(-6).map(text => clip(text, 140));
   };

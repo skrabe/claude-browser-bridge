@@ -721,6 +721,13 @@
     if (!exact.length) tier = 1;
     return [...exact, ...tipped].sort((a, b) => (follows(a.element, b.element) ? -1 : 1));
   };
+  const samePress = list => {
+    const nested = [...list].sort((one, other) => (T.composedContains(one.element, other.element) ? -1 : 1));
+    if (nested.some((item, at) => at && !T.composedContains(nested[at - 1].element, item.element))) return list;
+    const [outer, inner] = [nested[0].element, nested.at(-1).element].map(element => element.getBoundingClientRect());
+    const [x, y] = [(outer.left + outer.right) / 2, (outer.top + outer.bottom) / 2];
+    return x > inner.left && x < inner.right && y > inner.top && y < inner.bottom ? [nested.at(-1)] : list;
+  };
   const bySelector = (target, quiet) => {
     let found;
     try {
@@ -735,7 +742,9 @@
     const shown = element => known.has(element) || visible(element);
     const items = (found.some(shown) ? found.filter(shown) : found.filter(element => [...element.children].some(visible))).map(element => known.get(element) || { element, role: 'text', name: clip(clean(element.innerText), 200) });
     const apart = items.filter(item => !items.some(other => other !== item && T.composedContains(item.element, other.element)));
-    return narrow(target.text == null ? apart : matchText(apart, target.text, item => item.name), target);
+    if (target.text == null) return narrow(apart, target);
+    const named = matchText(apart, target.text, item => item.name);
+    return narrow(named.length ? named : matchText(apart.filter(item => !item.name), target.text, item => T.hintOf(item.element)), target);
   };
   const atPoint = ([x, y]) => {
     const [left, top] = x <= 1 && y <= 1 ? [x * innerWidth, y * innerHeight] : [x, y];
@@ -938,6 +947,7 @@
     list = list.filter(item => !list.some(other => other !== item && T.composedContains(other.element, item.element) && plain(other.name) === plain(item.name) && (other.role !== 'clickable' || item.role === 'clickable')));
     list = list.filter(item => !(item.role === 'clickable' && list.some(other => other !== item && other.role !== 'clickable' && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
     list = list.filter(item => item.element.tagName !== 'SELECT' || !list.some(other => drawnFor(item, other)));
+    if (list.length > 1 && list.length < 5 && target.text != null && !target.reads) list = samePress(list);
     if (list.length > 1) {
       const reachable = list.filter(item => !isBuried(item.element));
       if (reachable.length) list = reachable;
@@ -1419,7 +1429,8 @@
     for (let node = element.parentElement, climbs = 0; node && climbs < 6; node = node.parentElement, climbs++) {
       if (members.filter(member => node.contains(member)).length < 2) continue;
       const answers = members.map(member => clean(member.labels?.[0]?.innerText || member.innerText)).filter(Boolean);
-      const left = clean(answers.reduce((text, answer) => text.replace(answer, ''), clean(node.innerText)));
+      const pressed = [...node.querySelectorAll('button,[role=button],a[href]')].map(button => clean(button.innerText)).filter(Boolean);
+      const left = clean([...pressed, ...answers].reduce((text, answer) => text.replace(answer, ''), clean(node.innerText)));
       if (left.length > 3) return clip(left, 200);
     }
     return '';
@@ -2071,7 +2082,12 @@
     return '';
   };
   const pickedAt = new Map();
-  const faceOf = (id, picks) => {
+  const faceOf = (id, picks) => (face => face && { ...face, url: location.href })(faceAt(id, picks));
+  const faceNamed = (name, kind) => {
+    const faces = controls().filter(item => /^(select|combobox|radio|slider|switch|checkbox|button|clickable)$/.test(item.role) && visible(item.element)).map(item => faceOf(idOf(item), kind === 'pick')).filter(face => face?.name === name && face.kind === kind);
+    return new Set(faces.map(face => face.key)).size === 1 ? faces[0] : null;
+  };
+  const faceAt = (id, picks) => {
     let element;
     try {
       element = alive(id);
@@ -3245,14 +3261,23 @@
     });
   };
   const SELECTED = '[aria-selected=true],[aria-current]:not([aria-current=false]),.active,.selected,.current,.on,.is-active,.is-selected,.is-current';
-  const holdings = ids => {
+  const holdings = (ids, names = []) => {
     const own = [];
-    const values = Object.fromEntries(ids.map(id => {
+    const redrawnAs = (id, name) => {
       try {
-        const element = alive(id);
+        return alive(id);
+      } catch (error) {
+        const found = name ? controls().filter(item => /^(SELECT|INPUT|TEXTAREA)$/.test(item.element.tagName) && visible(item.element) && !isSecret(item.element) && (faceOf(idOf(item), true)?.name === name || clip(clean(item.name), 60) === name)) : [];
+        if (found.length !== 1) throw error;
+        return found[0].element;
+      }
+    };
+    const values = Object.fromEntries(ids.map((id, at) => {
+      try {
+        const element = redrawnAs(id, names[at]);
         const field = fieldIn(element);
         if (!field?.matches('input,textarea') || /^(checkbox|radio|range)$/.test(field.type)) {
-          const face = visible(element) || tickHolder(element) ? faceOf(id, true) : null;
+          const face = visible(element) || tickHolder(element) ? faceOf(idOf(controls().find(item => item.element === element) || { element, role: roleOf(element), name: '' }), true) : null;
           own.push(tickHolder(element) || element);
           return [id, face && { value: face.value, name: face.name }];
         }
@@ -3370,7 +3395,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, faceNamed, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
