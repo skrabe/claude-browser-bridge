@@ -103,7 +103,7 @@ export const cases = [
   }],
   ['a block that the page throws away is not reported as typed', 'deafsheet', async ({ act, ok }) => {
     const reply = await act({ do: 'click', at: [200, 150] }, { do: 'type', text: 'Item\tPrice\nPen\t2' });
-    ok('told', reply.s.includes('Nothing was typed'), reply.s);
+    ok('told', reply.s.includes('has shown no change'), reply.s);
   }],
   ['a tab whose count goes up is still that tab', 'counted', async ({ act, js, ok, first }) => {
     const raw = /\[(e\d+)\] tab "Raw 9"/.exec(first.s)?.[1];

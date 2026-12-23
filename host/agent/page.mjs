@@ -755,6 +755,7 @@ export function createPage({ link, tabId, ids }) {
         }
         if (!world && !attempt) await listened(heardBefore, 'presses');
         const stray = options.at || options.option !== undefined || /^(right|middle)$/.test(options.button) ? '' : await handsOn(id, 'strayed', id, start).catch(() => '');
+        if (stray === 'gone') return { moved: 'empty space', over: true };
         if (!stray) return attempt ? { moved } : undefined;
         if (attempt > 2) throw Object.assign(new Error(`${id} keeps moving away from under the mouse; the last click landed on ${J(stray)}`), { fromPage: true });
         moved = stray;

@@ -435,9 +435,14 @@ const pickAnywhere = async target => {
   if (target.id || (found.n && !found.rank && !found.loose)) return found;
   if (!found.n) await page().discover().catch(() => {});
   const frame = !found.n && target.in && (await page().hands('frameIn', target.in).catch(() => null));
-  if (frame) return (await page().eachOf(await page().framesUnder(frame), 'pick', { ...target, in: undefined })).filter(each => each.n).sort((a, b) => a.loose - b.loose || a.rank - b.rank)[0] || found;
-  const all = [found, ...(await page().eachFrame('pick', target))].filter(each => each.n);
-  return all.sort((a, b) => a.loose - b.loose || a.rank - b.rank)[0] || found;
+  const best = answers => {
+    const [first, ...rest] = answers.filter(each => each.n).sort((a, b) => a.loose - b.loose || a.rank - b.rank);
+    const level = first && target.which == null ? [first, ...rest.filter(each => each.loose === first.loose && each.rank === first.rank)] : [];
+    const equal = level.filter(each => each.layer === Math.min(...level.map(other => other.layer)));
+    return equal.length > 1 ? { ...first, id: null, disabled: false, n: equal.reduce((sum, each) => sum + each.n, 0), list: equal.flatMap(each => each.list).slice(0, 8) } : first || found;
+  };
+  if (frame) return best(await page().eachOf(await page().framesUnder(frame), 'pick', { ...target, in: undefined }));
+  return best([found, ...(await page().eachFrame('pick', target))]);
 };
 const hiddenAnywhere = async target => framed(target) ? page().handsOn(framed(target), 'hiddenMatch', target).catch(() => null) : (await page().hands('hiddenMatch', target).catch(() => null)) || (await page().eachFrame('hiddenMatch', target)).find(Boolean) || null;
 const bringUp = async (host, target) => {
@@ -698,12 +703,12 @@ const followPopup = async (urls, before, since) => {
   return null;
 };
 const STILL_EMPTY = /fill (in|out)|required|missing|please (enter|select|choose)|^(enter|select|choose) |must (enter|select|choose)|can.?t be (empty|blank)|pflichtfeld|ausfüllen|bitte (geben|wählen|füllen)|obligatoire|obligatori|veuillez|verplicht/i;
-const WRONG = /invalid|incorrect|wrong|not valid|not found|no (match|result)|format|ungültig|nicht gefunden|unknown|too (long|short)/i;
+const WRONG = /\bvalid\b|invalid|incorrect|wrong|not valid|not found|no (match|result)|format|ungültig|nicht gefunden|unknown|too (long|short)/i;
 const newProblems = async (before, context) => {
   const now = (await page().hands('problems')).filter(problem => !before.has(problem));
   if (!now.length) return;
-  if (/^(type|select|check|form|upload)$/.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + now.join('; '));
-  throw new Surprise('the page reported a problem: ' + now.join('; '));
+  if (/^(type|select|check|form|upload)$/.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + unmarked(now.join('; ')));
+  throw new Surprise('the page reported a problem: ' + unmarked(now.join('; ')));
 };
 const note = (context, key, value) => {
   if (context.looping) (context.notes[key] = [].concat(context.notes[key] ?? [])).push(value);
@@ -1217,7 +1222,7 @@ const reachSafely = async (work, context, id) => {
   for (let attempt = 0; ; attempt++) {
     try {
       const { moved, over } = (await work()) || {};
-      if (over) context.log.push(`${id} moved while it was clicked and then left the page, so the click counts as made`);
+      if (over) context.log.push(`${id} moved away while it was clicked and then left the page, so the click may have missed it: check that it did what you wanted`);
       else if (moved) context.log.push(`the page moved while clicking: the first click landed on ${moved === 'empty space' ? moved : J(moved)}, then ${id} was clicked`);
       return;
     } catch (error) {
@@ -1235,8 +1240,7 @@ const reachSafely = async (work, context, id) => {
       loading = /covered by/.test(error.message) && (!!notice || !!(await page().hands('busyWith').catch(() => '')));
       if (notice?.close) {
         shut = true;
-        context.log.push(`${error.message}; that message was closed`);
-        await page().press(notice.close).catch(() => {});
+        await page().press(notice.close).then(() => context.log.push(`${error.message}; that message was closed`), () => {});
         continue;
       }
       if (error.code || !/covered by|scrolled|is disabled|ignores clicks|no visible area/.test(error.message) || awake() > (loading || before ? patience + 12_000 : patience)) {
@@ -1371,6 +1375,17 @@ const enterCode = async id => {
   }
   await wait(60);
 };
+const pasteOnce = async (id, text, sheet) => {
+  const hand = (name, ...args) => (id ? page().handsOn(id, name, ...args) : page().hands(name, ...args));
+  const value = async () => (id ? (await hand('typedOk', id, '').catch(() => ({}))).value : '');
+  const [changes, before] = [await hand('changes'), await value()];
+  for (const keyed of sheet ? [false, true] : [false]) {
+    if (!(await hand('handOver', 'paste', text, keyed)).taken) return { taken: false };
+    for (const end = awake() + 2000; awake() < end; ) if ((await hand('quietAfter', changes)) || (await value()) !== before) return { taken: true, changed: true };
+  }
+  return { taken: true, changed: false };
+};
+const UNSEEN = 'the page took the text but has shown no change for seconds. Look before you type it again: it may still come';
 const readCode = async id => {
   await enterCode(id);
   await page().chord('Control+a');
@@ -1389,14 +1404,17 @@ const markCode = async (id, spotIn) => {
   await page().chord('Control+Home');
   await tap('ArrowDown', lines.length - 1);
   await tap('ArrowRight', lines.at(-1).length);
-  for (let round = 0; round < 4 && from; round++) {
+  let settled = !from;
+  for (let round = 0; round < 4 && !settled; round++) {
     await page().chord('Control+Shift+Home');
     await wait(40);
     const off = from - (await copied()).length;
     await page().chord('ArrowRight');
-    if (!off) break;
+    settled = !off;
+    if (settled) break;
     await tap(off > 0 ? 'ArrowRight' : 'ArrowLeft', Math.min(Math.abs(off), 400));
   }
+  if (to === from && !settled) throw new Surprise('the cursor could not be placed in the editor. Nothing was typed');
   if (to === from) return;
   await tap('Shift+ArrowRight', to - from);
   await wait(60);
@@ -1415,13 +1433,10 @@ const typeInEditor = async (id, kind, step, text, context) => {
   if (text === '') return page().chord('Delete');
   const changes = await page().handsOn(id, 'changes');
   const shown = kind === 'code' ? await page().handsOn(id, 'editorText', id) : '';
-  const { taken } = await page().handsOn(id, 'handOver', 'paste', text);
+  const { taken, changed } = kind === 'rich' ? await pasteOnce(id, text, !squash(await page().handsOn(id, 'editorText', id))) : await page().handsOn(id, 'handOver', 'paste', text);
   if (!taken) await page().paste(text);
-  const moved = await page().handsOn(id, 'quietAfter', changes);
-  if (taken && !moved && kind === 'rich' && !squash(await page().handsOn(id, 'editorText', id))) {
-    await page().handsOn(id, 'handOver', 'paste', text, true);
-    if (!(await page().handsOn(id, 'quietAfter', changes))) throw new Surprise(`the page took the text for ${id} but nothing on it changed. Nothing was typed`);
-  }
+  await page().handsOn(id, 'quietAfter', changes);
+  if (taken && changed === false && !squash(await page().handsOn(id, 'editorText', id))) throw Object.assign(new Surprise(UNSEEN), { delivered: true });
   if (taken && kind === 'code') {
     const patience = Date.now() + 2000;
     let seen = 0;
@@ -1468,9 +1483,9 @@ const typeInCell = async (cell, step, context) => {
   const text = String(step.text);
   const changes = await page().hands('changes');
   if (/[\t\n]/.test(text)) {
-    if ((await page().hands('handOver', 'paste', text)).taken) {
-      if (!(await page().hands('quietAfter', changes))) await page().hands('handOver', 'paste', text, true);
-    } else {
+    const { taken, changed } = await pasteOnce(null, text, true);
+    if (taken && !changed) throw Object.assign(new Surprise(UNSEEN), { delivered: true });
+    if (!taken) {
       await page().hands('looseCaret');
       await page().paste(text);
       const rows = text.replace(/\n+$/, '').split('\n').map(line => line.split('\t'));
@@ -1536,7 +1551,7 @@ const pickDates = async (id, days, context, moment) => {
     const wanted = { hour: half ? String(+moment.hour % 12 || 12) : moment.hour, minute: moment.minute };
     for (const { part, id: box } of parts) if (wanted[part]) await typeInto(box, { text: wanted[part] }, context);
     if (half && /p/i.test(half.shows) !== +moment.hour > 11) await page().press(half.id);
-    if (parts.length) await page().chord('Enter');
+    if (parts.length) await page().chord(parts.some(each => each.sends) ? 'Tab' : 'Enter');
     else left = `. The time ${moment.hour}:${moment.minute} was not set: its calendar shows no field for it`;
   }
   const after = await field();
@@ -1633,6 +1648,7 @@ const typeInto = async (id, step, context) => {
   if (field.opens) {
     const days = await page().handsOn(id, 'datesIn', text);
     if (days && (await pickDates(id, days, context, moment))) return;
+    if (days) throw new Surprise(`${id} is a button, and pressing it opened no calendar that could be read. It was pressed once`);
   }
   if (field.fixed) {
     const days = await page().handsOn(id, 'datesIn', text);
@@ -1642,7 +1658,7 @@ const typeInto = async (id, step, context) => {
   const old = (await page().handsOn(id, 'typedOk', id, '')).value;
   await page().handsOn(id, 'markOptions', false);
   let now;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < (field.opens ? 1 : 3); attempt++) {
     const placed = step.here || (step.inPlace && !attempt) || (step.append && (await page().handsOn(id, 'caretToEnd', id)));
     if (!placed) {
       await pressSafely(id, context);
@@ -1834,8 +1850,8 @@ const one = async (step, context) => {
   if (kind === 'read' && (await page().isPaper())) {
     const paper = await page().paper();
     const sheet = +(await page().run('/page=(\\d+)/.exec(location.hash)?.[1] || 0'));
-    if (paper && sheet && paper.pages[sheet - 1]) return note(context, step.as || `PDF page ${sheet}`, cutAt(paper.pages[sheet - 1].trim(), step.max || 8000, 'set max'));
-    if (paper) return note(context, step.as || 'PDF', paperText(paper, step.max || 8000));
+    if (paper && sheet && paper.pages[sheet - 1]) return note(context, step.as || `PDF page ${sheet}`, cutAt(theirs(unmarked(paper.pages[sheet - 1].trim())), step.max || 8000, 'set max'));
+    if (paper) return note(context, step.as || 'PDF', paperText({ ...paper, pages: paper.pages.map(each => theirs(unmarked(each))) }, step.max || 8000));
   }
   if (kind === 'read' && (step.links || step.max) && !step.on) step = { ...step, on: 'main' };
   await popupOver(context);
@@ -1910,12 +1926,9 @@ const one = async (step, context) => {
     }
     if (!held) throw new Surprise('no field has the cursor, so say which one in "on"');
     if (/[\t\n]/.test(String(step.text)) && !step.append && !(await page().handsOn(held, 'editorOf', held))) {
-      const changes = await page().handsOn(held, 'changes');
-      if ((await page().handsOn(held, 'handOver', 'paste', String(step.text))).taken) {
-        if (!(await page().handsOn(held, 'quietAfter', changes))) {
-          await page().handsOn(held, 'handOver', 'paste', String(step.text), true);
-          if (!(await page().handsOn(held, 'quietAfter', changes))) throw new Surprise('the page took the text but nothing on it changed. Nothing was typed');
-        }
+      const { taken, changed } = await pasteOnce(held, String(step.text));
+      if (taken) {
+        if (!changed) throw Object.assign(new Surprise(UNSEEN), { delivered: true });
         return void context.log.push('pasted at the cursor');
       }
     }
@@ -2216,8 +2229,8 @@ const act = async (kind, id, step, context, bad, met) => {
     const now = (await page().hands('problems')).filter(problem => !bad.has(problem));
     const expected = now.length > 0 && missing && (await page().hands('sees', missing).catch(() => false));
     const entry = now.length && kind === 'click' && (await page().handsOn(id, 'isEntry', id).catch(() => false));
-    if (now.length && !after.moved && (entry || expected || /^(type|select|check|form|upload)$/.test(context.next?.do))) context.log.push('the page now asks: ' + now.join('; '));
-    else if (now.length) throw Object.assign(new Surprise('the page reported a problem: ' + now.join('; ')), { delivered: true });
+    if (now.length && !after.moved && (entry || expected || /^(type|select|check|form|upload)$/.test(context.next?.do))) context.log.push('the page now asks: ' + unmarked(now.join('; ')));
+    else if (now.length) throw Object.assign(new Surprise('the page reported a problem: ' + unmarked(now.join('; '))), { delivered: true });
   }
   record();
 };
@@ -3014,10 +3027,12 @@ const IDLE = +(process.env.CBB_IDLE || 600) * 1000;
 const KEEP_OPEN = 10;
 const dropIdle = async () => {
   const now = Date.now();
-  const spare = [...pages].filter(([key, each]) => key !== here().tab && !busy.has(key) && !paused.has(key) && !away.has(key) && !stopped.has(key) && now - (each.usedAt || now) > IDLE && (!each.filled?.length || each.filled.at(-1).pressed)).sort((a, b) => a[1].usedAt - b[1].usedAt);
+  const spare = [...pages].filter(([key, each]) => key !== here().tab && !busy.has(key) && !paused.has(key) && !away.has(key) && !stopped.has(key) && now - (each.usedAt || now) > IDLE).sort((a, b) => a[1].usedAt - b[1].usedAt);
   const shut = [];
   for (const [key, each] of spare) {
     if (pages.size <= KEEP_OPEN) break;
+    const unsent = Promise.all([each.hands('unsent'), each.eachFrame('unsent')]).then(answers => answers.flat().some(Boolean), () => true);
+    if (await Promise.race([unsent, wait(1500).then(() => true)])) continue;
     const { closed } = await link.call('dropIdle', { tabId: each.tabId, idle: IDLE }).catch(() => ({}));
     if (!closed) continue;
     shut.push(key);

@@ -122,6 +122,7 @@
   let pressedLook = '';
   let pressedNear = '';
   let answeredPress = false;
+  let leftField = false;
   const nearWords = node => {
     const start = node.closest?.(CONTROL_SELECTOR) || node;
     let around = start;
@@ -143,7 +144,7 @@
     try {
       element = alive(id);
     } catch {
-      return '';
+      return released ? 'gone' : '';
     }
     const hit = pressed?.deref();
     if (hit?.isConnected && element.matches('canvas,video,svg') && styleOf(element).pointerEvents === 'none' && T.composedContains(hit, element)) return '';
@@ -161,6 +162,8 @@
   let prints = 0;
   const printsAsked = () => prints && (prints = 0, true);
   const heard = new WeakSet();
+  const entered = new Set();
+  const unsent = () => [...entered].some(element => element.isConnected && !element.matches('[type=search],[role=searchbox]') && (/^(checkbox|radio)$/.test(element.type) || clean(element.value ?? element.innerText)));
   const hear = view => {
     if (heard.has(view.document)) return;
     heard.add(view.document);
@@ -182,9 +185,11 @@
       pressedNear = down.nodeType === 1 ? nearWords(down) : '';
       clicked = 0;
       released = null;
-      answeredPress = false;
-      setTimeout(() => (answeredPress ||= !down.isConnected && 'down'), 20);
+      answeredPress = leftField = false;
+      setTimeout(() => (answeredPress ||= !down.isConnected && !leftField && 'down'), 20);
     }, { capture: true, passive: true });
+    view.addEventListener('input', event => entered.add(event.composedPath()[0]), { capture: true, passive: true });
+    for (const kind of ['change', 'blur']) view.addEventListener(kind, () => (leftField ||= !!pressed?.deref()?.isConnected), { capture: true, passive: true });
     view.addEventListener('pointerup', event => {
       if (event.isTrusted && pressed?.deref()?.isConnected) answeredPress = 'up';
     }, { capture: true, passive: true });
@@ -502,10 +507,9 @@
       let held = list.filter(item => inside(item.element));
       const around = !held.length && list.length && target.in.role && target.in.text && titled(boxFor(target.in));
       const place = typeof target.in === 'string' ? (/^(f\d+)?e\d+$/.test(target.in) || LANDMARKS[target.in] ? '' : target.in) : target.in.role ? '' : target.in.text;
-      for (let which = 2; place && !held.length && which < 6; which++) {
-        const box = boxFor({ text: place, which });
-        if (!box) break;
-        held = list.filter(item => item.element !== box && T.composedContains(box, item.element));
+      if (place && !held.length) {
+        const boxes = [2, 3, 4, 5].map(which => boxFor({ text: place, which })).filter(Boolean);
+        held = list.filter(item => boxes.some(box => item.element !== box && T.composedContains(box, item.element)));
       }
       const said = held.length !== 1 && list.length < 60 && place ? list.filter(item => low(placeOf(item)) === low(place)) : [];
       list = said.length ? said : around ? list.filter(item => T.composedContains(around, item.element)) : held;
@@ -519,8 +523,10 @@
       const nearest = Math.min(...scored.map(entry => entry[1].climbs));
       const level = scored.filter(entry => entry[1].climbs === nearest);
       const tight = level.filter(([, { node }]) => !level.some(([, other]) => other.node !== node && T.composedContains(node, other.node)));
-      const under = scored.length || !list.length ? null : scopeFor(target.near);
-      list = under ? list.filter(item => under(item.element)) : tight.map(entry => entry[0]);
+      if (scored.length || !list.length) return tight.map(entry => entry[0]);
+      const parts = matchText(world().all.filter(element => element.matches(HEADINGS) && visible(element)), target.near, element => element.innerText).map(underHeading);
+      const under = parts.length ? parts : [scopeFor(target.near)];
+      list = list.filter(item => under.some(inside => inside(item.element)));
     }
     return list;
   };
@@ -617,7 +623,7 @@
     if (role && KNOWN_ROLE.test(role)) {
       tier = 0;
       const list = matching({ ...target, role, text: name });
-      if (list.length && tier < 4) return list;
+      if (list.length && tier < 3) return list;
     }
     const open = !best && !target.exact && (target.text || '').replace(/[\s?!:.…*]+$/, '');
     if (open && open !== target.text) return candidates({ ...target, text: open });
@@ -784,10 +790,14 @@
     }
     if (list.length < 2 || target.which != null) return list;
     const seen = list.filter(item => inSight(item.element));
-    return seen.length === 1 && floats(seen[0].element) && list.every(item => item === seen[0] || !floats(item.element)) ? seen : list;
+    return seen.length === 1 && inMenu(seen[0]) && floats(seen[0].element) && list.every(item => item === seen[0] || !floats(item.element)) ? seen : list;
+  };
+  const inMenu = ({ element, role }) => {
+    for (let node = element; node?.nodeType === 1; node = T.composedParent(node)) if (/^(menu|listbox|tree)$/.test(roleOf(node))) return true;
+    return LISTED.test(role);
   };
   const NOTICE = /alert|toast|snack|notif|message|flash|growl/i;
-  const CLOSES = /^\W*(close|dismiss|x|×|✕|schlie(ß|ss)en|fermer|cerrar|chiudi|sluiten|zamknij|zatvori|stäng|luk)\b|^[×✕✖⨯]$/i;
+  const CLOSES = /^\W*(close|dismiss|x|×|✕|schlie(ß|ss)en|fermer|cerrar|chiudi|sluiten|zamknij|zatvori|stäng|luk)( (this|the|diese|die|la|le|el|l'))?( ?(message|notification|alert|banner|toast|notice|popup|meldung|nachricht|benachrichtigung|avis|mensaje|notifica|messaggio|melding|poruku|obavijest))?\W*$|^[×✕✖⨯]$/i;
   const noticeOver = id => {
     const element = alive(id);
     const box = reachBox(element);
@@ -947,7 +957,7 @@
     const boxes = found.map(item => item.element.getBoundingClientRect());
     return found.filter((item, index) => {
       const box = boxes[index];
-      const over = found.filter((other, at) => at !== index && other.role === item.role && other.name === item.name && Math.abs(boxes[at].left - box.left) < 3 && Math.abs(boxes[at].top - box.top) < 3 && Math.abs(boxes[at].width - box.width) < 3);
+      const over = found.filter((other, at) => at !== index && other.element.ownerDocument === item.element.ownerDocument && other.role === item.role && other.name === item.name && Math.abs(boxes[at].left - box.left) < 3 && Math.abs(boxes[at].top - box.top) < 3 && Math.abs(boxes[at].width - box.width) < 3);
       if (!over.length) return true;
       if (box.top < 0 || box.bottom > innerHeight) item.element.scrollIntoView({ block: 'center', behavior: 'instant' });
       const now = item.element.getBoundingClientRect();
@@ -959,7 +969,7 @@
     if (!found.length || target.id || typeof target.text !== 'string' || !/^(button|link|tab|menuitem|option|checkbox|radio)$/.test(target.role)) return found;
     const count = text => (low(text).match(/[\p{L}\p{N}]+/gu) || []).length;
     const most = Math.max(...[target.text, ...alternatives(target.text)].map(count));
-    return found.filter(item => item.role === target.role || !/^(clickable|text|draggable)$/.test(item.role) || item.element.matches('[role=gridcell]') || !low(item.name).includes(low(target.text)) || count(item.name) - most < 2);
+    return found.filter(item => item.role === target.role || !/^(clickable|text|draggable)$/.test(item.role) || (/^\d/.test(item.name) && item.element.matches('[role=gridcell]')) || !low(item.name).includes(low(target.text)) || count(item.name) - most < 2);
   };
   const isWide = (item, target) => {
     const [name, text] = [low(item.name), low(target.text || '')];
@@ -979,6 +989,13 @@
       return Math.abs(box.top - next.top) > 2 ? box.top - next.top : box.left - next.left;
     });
   };
+  const layer = () => {
+    let count = 0;
+    try {
+      for (let view = window; view !== view.parent && view.parent.document; view = view.parent) count++;
+    } catch {}
+    return count;
+  };
   const pick = target => {
     tier = 0;
     let found = farOff(target, inFront(candidates(target)));
@@ -992,7 +1009,7 @@
       return item ? { n: 1, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
     }
     const only = found.length === 1 ? found[0] : null;
-    return { rank, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', still: stillFor() };
+    return { rank, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
   };
   const similar = target => {
     const words = low(target.text || target.near || '').split(' ').filter(word => word.length > 2 || /\d/.test(word));
@@ -1287,7 +1304,7 @@
   };
   const timeParts = id => {
     for (const { box } of calendar(id, true) || []) for (let node = box, climbs = 0; node && climbs < 5 && !/^(BODY|HTML|MAIN|FORM)$/.test(node.tagName); node = T.composedParent(node), climbs++) {
-      const fields = everything(node).filter(element => element.matches('input,select') && visible(element)).map(element => ({ part: partOf(element), id: idOf({ element, role: roleOf(element), name: nameOf(element, roleOf(element)) }) })).filter(each => /hour|minute/.test(each.part));
+      const fields = everything(node).filter(element => element.matches('input,select') && visible(element)).map(element => ({ part: partOf(element), sends: !!element.form, id: idOf({ element, role: roleOf(element), name: nameOf(element, roleOf(element)) }) })).filter(each => /hour|minute/.test(each.part));
       if (!fields.length) continue;
       const half = everything(node).find(element => !element.childElementCount && /^[ap]\.?m\.?$/i.test(clean(element.textContent)) && visible(element));
       return [...fields, ...(half ? [{ part: 'half', shows: clean(half.textContent), id: idOf({ element: half, role: 'clickable', name: clean(half.textContent) }) }] : [])];
@@ -2635,7 +2652,7 @@
   globalThis.pageHands = {
     guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
-    timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
+    unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
     intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount: () => [...document.querySelectorAll(CONTROL_SELECTOR)].filter(element => element.checkVisibility({ visibilityProperty: true })).length, bareCell, heir, isWriting, crossMenu, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,

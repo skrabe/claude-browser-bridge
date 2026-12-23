@@ -311,6 +311,7 @@ function dialogError(d) {
 const BLOCKED_FRAME = /about:blank#blocked/;
 const emptyBlockedFrames = (tabId) => chrome.scripting.executeScript({
   target: { tabId, allFrames: true },
+  injectImmediately: true,
   func: async () => {
     const roots = [document];
     for (const root of roots) for (const element of root.querySelectorAll('*')) {
@@ -318,7 +319,7 @@ const emptyBlockedFrames = (tabId) => chrome.scripting.executeScript({
       if (!element.matches('iframe[src]')) continue;
       let kind = '';
       try { kind = new URL(element.getAttribute('src'), document.baseURI).protocol; } catch {}
-      if (!/^(https?|about|blob|data|javascript):$/.test(kind)) element.src = 'about:blank';
+      if (!/^(https?|about|blob|data|javascript|chrome-extension):$/.test(kind)) element.src = 'about:blank';
     }
     await new Promise((done) => setTimeout(done, 150));
   },

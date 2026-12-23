@@ -1586,7 +1586,7 @@
   const isEdited = (known, row, element, name) => {
     const words = text => new Set(text.toLowerCase().split(/\s+/));
     const [before, now] = [words(known.row), words(row)];
-    return !!known.flanks?.trim() && flanksOf(element, name) === known.flanks && [...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size);
+    return !!known.flanks?.trim() && known.row.split(/\s+/)[0] === row.split(/\s+/)[0] && flanksOf(element, name) === known.flanks && [...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size);
   };
   const isItself = (known, name, href) => (known.name === name || grown(known.name, name) || grown(name, known.name)) && known.href === href && ((href.length > 1 && !/^(#|javascript:)/.test(href)) || (/\d/.test(name) && name.length >= 6));
   const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'select', 'date', 'spinbutton', 'slider', 'color', 'file']);
@@ -2163,7 +2163,7 @@
       const [short, long] = [row || '', record.row].map(text => text.replace(/…$/, '')).sort((one, other) => one.length - other.length);
       if (short.length >= 12 && long.startsWith(short) && !/[\p{L}\p{N}]/u.test(long[short.length] || ' ')) return element;
       const moved = row !== record.row && repeats(element) && !isEdited(record, row, element, name);
-      const wordy = text => letters(text).replace(/\d+/g, '#');
+      const wordy = text => letters(text.replace(record.role === 'tab' ? /\d+/g : /[([]\s*\d[^()[\]]*[)\]]/g, ' '));
       const counts = /\p{L}/u.test(name) && wordy(name) === wordy(record.name) && ![...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && wordy(nameOf(other, record.role)) === wordy(name));
       if (row && moved && !counts && letters(name) !== letters(record.name)) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
       if (row && moved && (element.getAttribute('href') || '') !== record.href) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
