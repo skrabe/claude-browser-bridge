@@ -1033,7 +1033,7 @@
       return title && !words(line).includes(title) ? `${line}, part of "${title}"` : line;
     });
   };
-  const BUSY_TEXT = /^(loading|checking|please wait|processing|saving|searching|verifying|fetching|working)\b.{0,40}$/i;
+  const BUSY_TEXT = /^((loading|please wait|verifying|fetching)\b.{0,40}|(checking|processing|saving|searching|working)\b.{0,40}(…|\.{3}))$/i;
   const onScreen = element => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && element.getClientRects().length > 0;
   const inSight = element => {
     if (!visible(element)) return false;
@@ -1699,8 +1699,22 @@
     if (whole.length <= (own ? 400 : 200)) return whole;
     return clip((own ? '' : link.origin) + link.pathname, 160) + (link.search ? '?…' : '');
   };
+  const isToggle = element => element.matches('input[type=checkbox],input[type=radio]') || /^(switch|checkbox|radio|menuitemcheckbox|menuitemradio)$/.test(element.getAttribute('role') || '');
+  const isDrawnToggle = element => {
+    if (!T.toggleKind(element) || element.matches('[aria-haspopup],[aria-expanded]') || !(styleOf(element).cursor === 'pointer' || T.hasClickListener(element))) return false;
+    for (let node = element.parentElement, climbs = 0; node && climbs < 4 && !clean(node.textContent); node = node.parentElement, climbs++) if (node.querySelector('input[type=checkbox],input[type=radio],[role=switch],[role=checkbox],[role=radio]')) return false;
+    return true;
+  };
   const laidOut = (root, links, keep) => {
     const lines = [''];
+    const marked = new Set();
+    const mark = node => {
+      const inner = node.tagName === 'LABEL' ? node.control : node.matches('input') ? node : node.querySelector('input[type=checkbox],input[type=radio]') || node;
+      const twin = !!inner && [inner.previousElementSibling, inner.nextElementSibling].some(other => marked.has(other) && inner.getAttribute('aria-hidden') === 'true');
+      if (!inner || twin || marked.has(inner) || [...marked].some(other => other !== node && T.composedContains(other, node)) || (node.closest('label')?.control && marked.has(node.closest('label').control))) return;
+      marked.add(inner).add(node);
+      add(T.isOn(node.tagName === 'LABEL' ? inner : node) ? ' [x] ' : ' [ ] ');
+    };
     const add = text => (lines[lines.length - 1] += text);
     const fresh = () => lines[lines.length - 1].trim() && lines.push('');
     const visit = node => {
@@ -1716,11 +1730,12 @@
       if (node.tagName === 'SELECT') return void add(` ${clean([...node.selectedOptions].map(option => option.text).join(', '))} `);
       if (node.tagName === 'IMG') return void (node.alt && add(` (${clip(clean(node.alt), 60)}) `));
       if (/^(INPUT|TEXTAREA)$/.test(node.tagName)) {
-        if (/^(checkbox|radio)$/.test(node.type)) return void add(node.checked ? ' [x] ' : ' [ ] ');
+        if (/^(checkbox|radio)$/.test(node.type)) return void mark(node);
         if (!/^(button|submit|hidden|image|reset)$/.test(node.type)) return void add(` [${T.isMasked(node) ? 'hidden' : clean(node.value)}] `);
         return void add(` ${clean(node.value)} `);
       }
       const role = node.getAttribute('role');
+      if (isToggle(node) || isDrawnToggle(node) || (node.tagName === 'LABEL' && /^(checkbox|radio)$/.test(node.control?.type) && !node.control.checkVisibility({ visibilityProperty: true }))) mark(node);
       if (node.hasAttribute('aria-label') && (role === 'img' || CELLS.has(role) || /^T[DH]$/.test(node.tagName)) && !clean(node.textContent) && !node.querySelector('img[alt],input,select,textarea,[aria-label]')) add(` (${clip(clean(node.getAttribute('aria-label')), 60)}) `);
       if (node.getAttribute('aria-pressed') === 'true') add(' (pressed) ');
       const display = styleOf(node).display;
@@ -1775,6 +1790,10 @@
       const text = [laid.trimEnd(), shapes].filter(Boolean).join('\n');
       return text.length > max ? `${text.slice(0, max)}\n(cut: ${max} of ${text.length} characters; read a smaller part, or set max)` : text;
     }
+    if (isToggle(element)) {
+      const words = element.matches('input') ? '' : clean(element.innerText);
+      return (T.isOn(element) ? 'on' : 'off') + (/[\p{L}\p{N}]/u.test(words) ? `: ${clip(words, 4000)}` : '');
+    }
     const field = element.matches('input,textarea,select') || element.isContentEditable;
     const value = !field && !clean(element.innerText ?? '') ? T.record(id)?.name || nameOf(element, roleOf(element)) || '' : 'value' in element && /^(INPUT|TEXTAREA)$/.test(element.tagName) ? (T.isMasked(element) ? `(hidden, ${element.value.length} characters)` : element.value) : element.tagName === 'SELECT' ? element.selectedOptions[0]?.text : element.innerText;
     const address = links && !field && element.closest('a[href]')?.href;
@@ -1801,7 +1820,9 @@
     const element = alive(id);
     if (/^menuitem(checkbox|radio)$/.test(roleOf(element)) && !element.hasAttribute('aria-checked')) return null;
     const input = element.matches('input[type=radio],input[type=checkbox]') ? element : element.tagName === 'LABEL' ? element.control : null;
-    const holder = input && /radio|checkbox/.test(input.type) ? input : (T.TOGGLE_ROLES.has(kindOf(element)) && kindOf(element) !== 'option') || element.hasAttribute('aria-pressed') ? element : null;
+    const own = input && /radio|checkbox/.test(input.type) ? input : (T.TOGGLE_ROLES.has(kindOf(element)) && kindOf(element) !== 'option') || element.hasAttribute('aria-pressed') ? element : null;
+    const around = !own && !input && !element.closest('a[href],button,select,textarea,input,summary,[contenteditable=true],[role=button],[role=link]') ? element.closest('label')?.control : null;
+    const holder = own || (around && /^(radio|checkbox)$/.test(around.type) ? around : null);
     return holder ? { on: T.isOn(holder), opens: /^menuitem/.test(roleOf(holder)), once: holder.type === 'radio' || holder.hasAttribute('aria-pressed') || /^(radio|menuitemradio)$/.test(roleOf(holder)) } : null;
   };
 
@@ -2618,11 +2639,13 @@
     const value = field.value ?? field.innerText;
     lastTyped = new WeakRef(field);
     const active = field.getRootNode().activeElement;
-    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && !tailTwice(clean(value), clean(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)), masked: /\d[-./ ]\d|\p{L}{3}/u.test(text) && /\d{4}/.test(text) && maskLeft(clean(value)) };
+    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && !tailTwice(clean(value), clean(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)), masked: isDay(text) && maskLeft(clean(value)), size: String(value).length, replaced: !written.has(field) };
   };
+  const DAY_WORDS = /(?<!\p{L})(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\p{L}{0,6}\.?|(?<!\p{L})(mon|tue|wed|thu|fri|sat|sun)\p{L}{0,6}\.?|(?<!\p{L})(st|nd|rd|th|of|at|to|until|till|and|through|from|am|pm|de|um|uhr|bis|h|t|z|gmt|utc)(?!\p{L})/giu;
+  const isDay = text => /\d{4}/.test(text) && !/\p{L}/u.test(String(text).replace(/(\d)(st|nd|rd|th|am|pm|h|t|z)(?!\p{L})/giu, '$1').replace(DAY_WORDS, ' ')) && (String(text).match(/\d+/g) || []).length <= 14;
   const maskLeft = value => /\d/.test(value) && (/(^|[^\p{L}])(dd|mm|y{2,4}|tt|j{2,4})(?!\p{L})/iu.test(value) || /[./-] ?0\d{3}(?!\d)/.test(value));
   const strayDay = (text, value) => {
-    const wanted = dayOf(String(text))?.split('-').map(Number);
+    const wanted = isDay(text) && dayOf(String(text))?.split('-').map(Number);
     const got = value.match(/\d+/g)?.map(Number) || [];
     if (!wanted) return false;
     if (maskLeft(value)) return true;
