@@ -6,12 +6,9 @@
 // `chrome` and driven through each lifecycle event.
 
 import vm from 'node:vm';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { complete, source } from './source.mjs';
 
-const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'background.js');
-const code = fs.readFileSync(SRC, 'utf8');
+const code = source();
 
 const listeners = () => ({ addListener() {}, removeListener() {} });
 
@@ -45,7 +42,7 @@ function makeChrome(local) {
 // Boot background.js in a fresh context — a fresh service worker — over the given storage.local.
 function boot(local) {
   const chrome = makeChrome(local);
-  const ctx = vm.createContext({ chrome, setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
+  const ctx = vm.createContext({ crypto, chrome: complete(chrome), setTimeout() {}, clearTimeout() {}, setInterval() {}, console, Date, JSON, Math, Promise, Map, Set, Object, Array, String, Number, Boolean, RegExp, Error, NodeFilter: {} });
   vm.runInContext(code, ctx, { filename: 'background.js' });
   return { ctx, chrome };
 }
@@ -84,6 +81,19 @@ const store = {};
   for (const f of chrome._startup) await f();
   ok('a recycled id is NOT claimed after a browser restart', !(await ctx.isAgentTab(USER_TAB)));
   ok('the stale record is pruned from storage', (store['cbb.agentTabs'] || []).length === 0);
+}
+
+{
+  const before = { 'cbb.browserRunStartedAt': 1000, 'cbb.agents': { mark: 1000, agents: [['old', { name: 'old', tabs: [USER_TAB], worked: [], taken: [] }]] } };
+  const { ctx, chrome } = boot(before);
+  for (const f of chrome._startup) f();
+  await vm.runInContext('keeperReady', ctx);
+  ok('agents of the last browser run are not taken over', vm.runInContext('agents.size', ctx) === 0);
+  const late = boot({ 'cbb.browserRunStartedAt': 1000, 'cbb.agents': { mark: 1000, agents: [['old', { name: 'old', tabs: [USER_TAB], worked: [], taken: [] }]] } });
+  await vm.runInContext('keeperReady', late.ctx);
+  ok('agents survive an extension reload', vm.runInContext('agents.size', late.ctx) === 1);
+  for (const f of late.chrome._startup) f();
+  ok('a late startup event still drops them', vm.runInContext('agents.size', late.ctx) === 0);
 }
 
 // 5. The TTL is the backstop for a build where onStartup never arrives.

@@ -1,6 +1,6 @@
 // Integration test: full host stack (runScript -> Page -> Locator -> mock CDP -> jsdom).
 import { JSDOM } from 'jsdom';
-import { runScript, _ENGINE } from '../browserapi.mjs';
+import { runScript, _ENGINE } from '../agent/script/browserapi.mjs';
 
 const html = `<!doctype html><html><body>
   <h2>Welcome back</h2>
@@ -99,7 +99,6 @@ await check('setViewport records metrics', `await page.setViewport({width:390,he
 await check('pdf writes file (bytes>0)', `const r = await page.pdf(); return r.bytes>0;`, true);
 await check('readUrls batch shape', `const r = await browser.readUrls(['https://example.test/page']); return r.length===1 && r[0].url==='https://example.test/page';`, true);
 { const ok = records.closed===2; console.log((ok?'  ok  ':'  FAIL')+' readUrls closes the background tab'); ok?pass++:fail++; }
-await check('elementFromPoint plumbing (jsdom→null)', `return await page.elementFromPoint({x:5,y:5});`, null);
 
 // ── code-review fixes ──
 await check('#2 regex locator matches (reWrap)', `return await page.getByRole('button',{name:/save changes/i}).getAttribute('data-testid');`, 'submit');
