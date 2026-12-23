@@ -31,14 +31,10 @@ const pendingCredentials = new Map(); // token -> { spec, tabId, origin, fields,
 const state = new Map();
 function st(tabId) {
   let s = state.get(tabId);
-  if (!s) { s = { refs: new Map(), seq: 0, console: [], network: new Map(), domains: new Set(), frames: new Map(), ax: null }; state.set(tabId, s); }
+  if (!s) { s = { refs: new Map(), seq: 0, console: [], network: new Map(), frames: new Map() }; state.set(tabId, s); }
   return s;
 }
 // Which tabs the agent opened.
-//
-// This cannot live only in `state`: an MV3 service worker is evicted routinely, and when it comes
-// back that map is empty — so tab_close would refuse to close a tab the agent itself had opened,
-// orphaning it in the user's window with no way to clean up.
 //
 // storage.session was the obvious home, but it is also cleared by an extension *reload*, which
 // orphans every agent tab open at that moment. storage.local survives a reload — the catch being
@@ -49,7 +45,7 @@ function st(tabId) {
 //      extension reload, which is exactly the distinction we need; records older than it are ignored
 //      (and pruned outright).
 //   2. A TTL, so even if onStartup never fires on some build, a record cannot stay dangerous
-//      indefinitely. Expiry only ever makes tab_close refuse — it fails in the safe direction.
+//      indefinitely.
 const AGENT_TABS_KEY = 'cbb.agentTabs';
 const RUN_MARK_KEY = 'cbb.browserRunStartedAt';
 const AGENT_TAB_TTL_MS = 24 * 60 * 60 * 1000;
@@ -193,7 +189,6 @@ const dbgOf = (tabId, sessionId) => (sessionId ? { tabId, sessionId } : tabId);
 // Pages the agent must never drive/see — browser UI and extension pages (incl. our credential popup).
 const PRIVILEGED_URL = /^(chrome|chrome-extension|devtools|edge|brave|about|view-source):/i;
 
-// ---- browser organization (browser_manage) ----
 // A named allowlist rather than an open passthrough, so a typo'd method name fails with the list of
 // real ones instead of an opaque "not a function" from deep inside the extension API.
 const MANAGE_ALLOWED = {
@@ -300,7 +295,7 @@ async function onMessage(m, from) {
 const DIALOG_BLOCKED = /^(Input\.|Runtime\.(evaluate|callFunctionOn|awaitPromise)$)/;
 // What still works, or is the remedy, while a dialog is up: answering it, tab and window
 // bookkeeping, and reads of what was already captured.
-const DIALOG_SAFE = new Set(['handleDialog', 'getDialog', 'pageStatus', 'getInfo', 'getUserTabs', 'release', 'closeAgentTab', 'createTab', 'claimTab', 'activateTab', 'readConsole', 'readNetwork', 'cdpEvents', 'listDownloads', 'waitDownload', 'saveUrl', 'begunDownloads', 'listFrames', 'developerLog', 'developerRequest', 'browserManage', 'peekTab', 'reloadExtension']);
+const DIALOG_SAFE = new Set(['handleDialog', 'getDialog', 'getInfo', 'getUserTabs', 'closeAgentTab', 'createTab', 'claimTab', 'activateTab', 'readConsole', 'readNetwork', 'cdpEvents', 'listDownloads', 'waitDownload', 'saveUrl', 'begunDownloads', 'listFrames', 'developerLog', 'developerRequest', 'peekTab', 'reloadExtension']);
 const LEAVES_PAGE = /^Page\.(navigate|reload|navigateToHistoryEntry|close)$/;
 function dialogError(d) {
   const msg = String(d?.message ?? '').replace(/\s+/g, ' ').replace(/"/g, "'").slice(0, 160);
@@ -379,27 +374,10 @@ async function worldFor(dbg) {
     const frameId = (await rawCmd(dbg, 'Page.getFrameTree'))?.frameTree?.frame?.id;
     if (!frameId) throw new Error('no frame to evaluate in');
     const { executionContextId } = await rawCmd(dbg, 'Page.createIsolatedWorld', { frameId, worldName: WORLD, grantUniveralAccess: false });
-    // Without the Runtime domain, V8 installs a named binding only into worlds that exist when
-    // addBinding is called. Re-adding it here covers every world created later (each navigation).
-    if (s.userRec) await rawCmd(dbg, 'Runtime.addBinding', { name: '__cbbUserEvent', executionContextName: WORLD }).catch(() => {});
     return executionContextId;
   })();
   s.worlds.set(key, pending);
   try { return await pending; } catch (e) { s.worlds.delete(key); throw e; }
-}
-// The isolated world for one child frame in a session. Keyed by frame id, so it is created once per
-// child document; a stale id is dropped and recreated on the next miss.
-const frameWorldKey = (dbg, frameId) => (typeof dbg === 'number' ? 'main' : worldKey(dbg)) + '#' + frameId;
-async function worldForFrame(dbg, frameId) {
-  const d = typeof dbg === 'number' ? { tabId: dbg } : dbg;
-  const s = st(d.tabId);
-  if (!s.worlds) s.worlds = new Map();
-  const key = frameWorldKey(dbg, frameId);
-  const hit = s.worlds.get(key);
-  if (hit) return hit;
-  const pending = rawCmd(d, 'Page.createIsolatedWorld', { frameId, worldName: WORLD, grantUniveralAccess: false }).then((r) => r.executionContextId);
-  s.worlds.set(key, pending);
-  try { return await pending; } catch (e) { s.worlds?.delete(key); throw e; }
 }
 // Only errors meaning the call never ran. "Execution context was destroyed" means it started and the
 // page navigated mid-await; re-running that could repeat a side effect (a second form submit).
@@ -443,11 +421,7 @@ async function mainWorldId(dbg) {
     s.worlds.set(key, id);
     return id;
   } finally {
-    if (!wasOn) {
-      await rawCmd(dbg, 'Runtime.disable').catch(() => {});
-      // Runtime.disable drops stored bindings; put the recorder's back.
-      if (s.userRec) await rawCmd(dbg, 'Runtime.addBinding', { name: '__cbbUserEvent', executionContextName: WORLD }).catch(() => {});
-    }
+    if (!wasOn) await rawCmd(dbg, 'Runtime.disable').catch(() => {});
   }
 }
 async function pageWorldEval(dbg, params, attempt = 0) {
@@ -484,7 +458,7 @@ function attach(tabId) {
         }
         return rej(new Error(refused));
       }
-      s.attached = true; s.paused = false;
+      s.attached = true;
       if (ownerOf(tabId)[0]) chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
       rawCmd({ tabId }, 'Page.enable').catch(() => {});
       rawCmd({ tabId }, 'Page.addScriptToEvaluateOnNewDocument', { source: PRINT_GUARD, runImmediately: true }).catch(() => {});
@@ -517,46 +491,9 @@ function detach(tabId) {
   });
 }
 async function need(tabId) {
-  const s = state.get(tabId);
-  if (s?.detaching) await s.detaching; // a handoff detach still in flight would race the attach
   if (!state.get(tabId)?.attached) await attach(tabId);
 }
-// Let go of the debugger without forgetting the tab. Refs (backendNodeIds) stay valid for the
-// document, so work resumes where it stopped once need() re-attaches.
-function pauseTab(tabId, { keepHint = false } = {}) {
-  const s = state.get(tabId);
-  if (!s) return Promise.resolve();
-  s.paused = true;
-  const hint = keepHint ? s.challengeHint : null;
-  // Mark detached up front: everything that reads `attached` while the handoff runs (challenge
-  // detection, the next need()) must treat the tab as detached even before the callback lands.
-  const was = s.attached; s.attached = false; s.worlds = null; s.contexts = null; s.frames = new Map(); s.challengeHint = hint;
-  // Debugger-scoped work does not survive a detach; say so rather than leave flags that lie.
-  s.tracing = null; s.userRec = null; s.consoleOn = false; s.pointer = null;
-  if (!was) return Promise.resolve();
-  s.detaching = new Promise((res) => chrome.debugger.detach({ tabId }, () => { void chrome.runtime.lastError; s.detaching = null; res(); }));
-  return s.detaching;
-}
 
-// ---- page geometry + attributes, in one CDP call ----
-//
-// The accessibility tree knows what an element IS but not where it sits or what is painted over it,
-// so on its own it will happily offer you a button that a cookie modal is covering. DOMSnapshot
-// answers all of that at once — bounds, paint order, attributes and the styles we need to tell a
-// real occluder from a transparent one — for the price of a single round trip.
-const OCCLUSION_STYLES = ['background-color', 'opacity', 'cursor'];
-
-// ---- emulation + performance ----
-// Network presets are Puppeteer's PredefinedNetworkConditions, which are what DevTools' throttling
-// menu uses: bytes/second and milliseconds.
-const NETWORK_PRESETS = {
-  'offline': { offline: true, downloadThroughput: 0, uploadThroughput: 0, latency: 0 },
-  'slow 3g': { offline: false, downloadThroughput: 50000, uploadThroughput: 50000, latency: 2000 },
-  'fast 3g': { offline: false, downloadThroughput: 180000, uploadThroughput: 84375, latency: 562.5 },
-  'slow 4g': { offline: false, downloadThroughput: 180000, uploadThroughput: 84375, latency: 562.5 },
-  'fast 4g': { offline: false, downloadThroughput: 450000, uploadThroughput: 337500, latency: 75 },
-  'none': { offline: false, downloadThroughput: -1, uploadThroughput: -1, latency: 0 },
-};
 // Installed before the document loads (Page.addScriptToEvaluateOnNewDocument), so a reload during
 // a trace still captures the metrics of that load. Buffered observers give the entries that fired
 // before the observer existed. INP is the worst interaction latency seen, which is the definition.
@@ -569,227 +506,10 @@ const PERF_COLLECTOR = `(() => {
   obs('longtask', (e) => { if (P.longTasks.length < 50) P.longTasks.push({ start: Math.round(e.startTime), ms: Math.round(e.duration) }); });
   obs('event', (e) => { if (e.interactionId) { P.interactions++; if (!P.inp || e.duration > P.inp.ms) P.inp = { ms: e.duration, type: e.name, target: e.target ? (e.target.tagName + (e.target.id ? '#' + e.target.id : '')) : null }; } }, { durationThreshold: 16 });
 })();`;
-// Framework click handlers (React onClick, Vue @click) leave no trace in the DOM or the a11y tree.
-// DevTools' console helper getEventListeners is not reachable through chrome.debugger — it is a
-// frontend helper, not part of V8's command-line API — so this uses the CDP primitive behind it,
-// DOMDebugger.getEventListeners, one object at a time. Bounded by only asking about the role-less
-// elements read_page already parked as promotion candidates, and capped.
-const CLICKY_EVENTS = new Set(['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']);
-async function harvestListenerBids(tabId, candidateBids) {
-  const bids = new Set();
-  const list = [...candidateBids].slice(0, 150);
-  await Promise.all(list.map(async (bid) => {
-    let objectId = null;
-    try {
-      objectId = (await cmd(tabId, 'DOM.resolveNode', { backendNodeId: bid })).object.objectId;
-      // pierce:true reports listeners from every world; our object comes from the isolated one,
-      // while the page's handlers live in its main world.
-      const { listeners } = await cmd(tabId, 'DOMDebugger.getEventListeners', { objectId, depth: 0, pierce: true });
-      if ((listeners || []).some((l) => CLICKY_EVENTS.has(l.type))) bids.add(bid);
-    } catch {}
-    if (objectId) cmd(tabId, 'Runtime.releaseObject', { objectId }).catch(() => {});
-  }));
-  return bids;
-}
-
-// Installed in every document while recording the user. Captures clicks, the final value of each
-// edited field (keystrokes coalesced at change/blur), select changes, Enter, and form submits;
-// computes a durable locator for the target on the spot. Password values are never captured.
-const USER_RECORDER = `(() => {
-  if (window.__cbbUserRecStop) return;
-  const send = (e) => { try { window.__cbbUserEvent(JSON.stringify(e)); } catch {} };
-  const uniq = (sel) => { try { return document.querySelectorAll(sel).length === 1; } catch { return false; } };
-  const esc = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : v);
-  const label = (el) => {
-    const a = el.getAttribute('aria-label'); if (a) return a.trim();
-    if (el.labels && el.labels[0]) { let t = el.labels[0].textContent || ''; const own = el.textContent || ''; if (own && t.includes(own)) t = t.replace(own, ''); t = t.replace(/\\s+/g, ' ').trim(); if (t) return t.slice(0, 80); }
-    const t = (el.innerText || el.textContent || el.value || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
-    return t.slice(0, 80);
-  };
-  const roleOf = (el) => el.getAttribute('role') || ({ A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', INPUT: ({ checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button' })[(el.type || '').toLowerCase()] || 'textbox' })[el.tagName] || null;
-  const locator = (el) => {
-    const tid = el.getAttribute('data-testid') || el.getAttribute('data-test-id') || el.getAttribute('data-test');
-    if (tid && uniq('[data-testid="' + tid + '"]')) return { selector: '[data-testid="' + tid + '"]' };
-    if (el.id && !/^[0-9]|:r[0-9a-z]+:|^[0-9a-f]{8,}$/i.test(el.id) && uniq('#' + esc(el.id))) return { selector: '#' + esc(el.id) };
-    const name = el.getAttribute('name'); const tag = el.tagName.toLowerCase();
-    if (name && uniq(tag + '[name="' + name + '"]')) return { selector: tag + '[name="' + name + '"]' };
-    const href = el.getAttribute('href'); if (href && uniq('a[href="' + href + '"]')) return { selector: 'a[href="' + href + '"]' };
-    const r = roleOf(el), l = label(el); if (r && l) return { role: r, name: l };
-    return { fragile: true, hint: tag + ' "' + l + '"' };
-  };
-  const PROSE = new Set(['P','H1','H2','H3','H4','H5','H6','LI','UL','OL','MAIN','ARTICLE','SECTION','BODY','HTML','TD','TH','BLOCKQUOTE','PRE','CODE','FIGCAPTION','LEGEND','TIME','EM','STRONG','B','I','SMALL']);
-  // A framework-handled <div> shows no sign of being a control, so the fallback keeps it; a click
-  // that lands on prose or a layout container is the user reading, not acting, and is dropped.
-  const control = (el) => { if (!el || !el.closest) return null; const c = el.closest('button, a, [role=button], [role=link], [role=menuitem], [role=tab], [role=option], [role=checkbox], [role=radio], [role=switch], input, select, textarea, summary, label, [onclick], [tabindex]'); if (c) return c;
-    if (PROSE.has(el.tagName)) return null; try { if (getComputedStyle(el).cursor === 'pointer') return el; } catch {} return el.tagName === 'DIV' || el.tagName === 'SPAN' || el.tagName === 'IMG' || el.tagName === 'SVG' ? el : null; };
-  const pending = new Map(); // element -> last value, flushed on change/blur
-  const flush = (el) => { if (!pending.has(el)) return; const v = pending.get(el); pending.delete(el);
-    send({ type: el.type === 'password' ? 'fill-secret' : 'fill', target: locator(el), label: label(el), ...(el.type === 'password' ? { field: el.name || el.id || 'password' } : { value: v }), t: Date.now() }); };
-  const onClick = (ev) => { const el = control(ev.target); if (!el || !el.tagName) return; if (el.tagName === 'INPUT' && /^(text|email|search|tel|url|password|number)$|^$/.test(el.type)) return; // typing follows; the click was just focus
-    for (const k of [...pending.keys()]) flush(k);
-    send({ type: el.tagName === 'SELECT' ? 'noop' : 'click', target: locator(el), label: label(el), role: roleOf(el), t: Date.now() }); };
-  const onInput = (ev) => { const el = ev.target; if (!el || !('value' in el) || el.tagName === 'SELECT') return; if (el.type === 'checkbox' || el.type === 'radio') return; pending.set(el, el.value); };
-  const onChange = (ev) => { const el = ev.target; if (!el) return;
-    if (el.tagName === 'SELECT') { send({ type: 'select', target: locator(el), label: label(el), value: el.value, t: Date.now() }); return; }
-    if (el.type === 'checkbox' || el.type === 'radio') return; // the click already recorded it
-    flush(el); };
-  const onKey = (ev) => { if (ev.key === 'Enter' && ev.target && 'value' in ev.target) { flush(ev.target); send({ type: 'press', key: 'Enter', target: locator(ev.target), label: label(ev.target), t: Date.now() }); } };
-  const onBlur = (ev) => { if (ev.target && pending.has(ev.target)) flush(ev.target); };
-  const onSubmit = (ev) => { for (const k of [...pending.keys()]) flush(k); send({ type: 'submit', t: Date.now() }); };
-  document.addEventListener('click', onClick, true);
-  document.addEventListener('input', onInput, true);
-  document.addEventListener('change', onChange, true);
-  document.addEventListener('keydown', onKey, true);
-  document.addEventListener('blur', onBlur, true);
-  document.addEventListener('submit', onSubmit, true);
-  window.__cbbUserRecStop = () => { for (const k of [...pending.keys()]) flush(k);
-    document.removeEventListener('click', onClick, true); document.removeEventListener('input', onInput, true); document.removeEventListener('change', onChange, true);
-    document.removeEventListener('keydown', onKey, true); document.removeEventListener('blur', onBlur, true); document.removeEventListener('submit', onSubmit, true); delete window.__cbbUserRecStop; };
-  send({ type: 'document', url: location.href, t: Date.now() });
-})();`;
 
 const TRACE_CATEGORIES = ['-*', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame',
   'toplevel', 'blink.console', 'blink.user_timing', 'latencyInfo', 'disabled-by-default-devtools.timeline.stack', 'disabled-by-default-v8.cpu_profiler',
   'loading', 'v8.execute', 'disabled-by-default-lighthouse'];
-async function domSnapshotIndex(tabId, sessionId) {
-  let snap;
-  try {
-    snap = await cmd(dbgOf(tabId, sessionId), 'DOMSnapshot.captureSnapshot', {
-      computedStyles: OCCLUSION_STYLES, includePaintOrder: true, includeDOMRects: false,
-    });
-  } catch { return null; }
-  const S = snap.strings || [];
-  const str = (i) => (i == null || i < 0 ? undefined : S[i]);
-  const out = new Map();  // backendNodeId -> { tag, attrs, rect, paint, doc }
-  const painted = [];     // { rect, paint, opaque } for the occlusion pass — top document only
-  // Paint order is per document: a same-site iframe's nodes number their own paint from zero, and
-  // their bounds sit in a different coordinate space. Mixing them in made an iframe's input look
-  // buried under a top-page bar it does not touch. So occlusion is judged in the top document, and
-  // a node in a child document is covered exactly when the <iframe> that holds it is.
-  const ownerOfDoc = new Map(); // child document index -> owner <iframe> backendNodeId
-  (snap.documents || []).forEach((doc, di) => {
-    const nodes = doc.nodes || {};
-    const cdi = nodes.contentDocumentIndex || {};
-    (cdi.index || []).forEach((ni, k) => { const bid = (nodes.backendNodeId || [])[ni]; if (bid != null) ownerOfDoc.set(cdi.value[k], { bid, parentDoc: di }); });
-  });
-  for (const [di, doc] of (snap.documents || []).entries()) {
-    const nodes = doc.nodes || {}, layout = doc.layout || {};
-    const bids = nodes.backendNodeId || [];
-    const byNodeIndex = new Map();
-    for (let i = 0; i < (layout.nodeIndex || []).length; i++) {
-      const ni = layout.nodeIndex[i];
-      const b = (layout.bounds || [])[i];
-      const paint = (layout.paintOrders || [])[i];
-      if (!b || paint == null) continue;
-      const rect = { x1: b[0], y1: b[1], x2: b[0] + b[2], y2: b[1] + b[3] };
-      byNodeIndex.set(ni, { rect, paint });
-      if (di !== 0 || b[2] <= 0 || b[3] <= 0) continue;
-      // Only something you cannot see through actually hides what is behind it. A transparent
-      // layout wrapper spanning the page is the common case, and treating it as an occluder marks
-      // the whole page unclickable — which is exactly the false positive this guards against.
-      const st = (layout.styles || [])[i] || [];
-      const bg = str(st[0]) ?? '', op = str(st[1]) ?? '1';
-      const opaque = !/^rgba\(.*,\s*0\)$/.test(bg) && bg !== 'transparent' && bg !== '' && parseFloat(op || '1') >= 0.8;
-      byNodeIndex.get(ni).cursor = str(st[2]);
-      painted.push({ rect, paint, opaque });
-    }
-    for (let ni = 0; ni < bids.length; ni++) {
-      const bid = bids[ni];
-      if (bid == null) continue;
-      const attrs = {};
-      const a = (nodes.attributes || [])[ni] || [];
-      for (let k = 0; k + 1 < a.length; k += 2) {
-        const name = str(a[k]); if (name) attrs[name] = str(a[k + 1]) ?? '';
-      }
-      const geo = byNodeIndex.get(ni);
-      out.set(bid, { tag: (str((nodes.nodeName || [])[ni]) || '').toLowerCase(), attrs, rect: geo?.rect, paint: geo?.paint, cursor: geo?.cursor, doc: di });
-    }
-  }
-  // The top-document <iframe> each child document ultimately sits in.
-  const topOwner = (di) => { let o = ownerOfDoc.get(di), guard = 0; while (o && o.parentDoc !== 0 && guard++ < 16) o = ownerOfDoc.get(o.parentDoc); return o ? o.bid : null; };
-  for (const g of out.values()) if (g.doc) g.frameOwner = topOwner(g.doc);
-  return { nodes: out, painted };
-}
-
-// A disjoint union of rectangles, so an element buried under SEVERAL stacked panels is caught, not
-// just one covering it outright. Capped, because each insert can fragment existing rects into four
-// and a page of translucent layers would otherwise grow this without bound; past the cap it simply
-// reports nothing as covered, which errs toward silence rather than a wrong warning.
-const MAX_UNION_RECTS = 5000;
-const rIntersects = (a, b) => !(a.x2 <= b.x1 || b.x2 <= a.x1 || a.y2 <= b.y1 || b.y2 <= a.y1);
-const rContains = (a, b) => a.x1 <= b.x1 && a.y1 <= b.y1 && a.x2 >= b.x2 && a.y2 >= b.y2;
-// a minus b, as up to four rectangles.
-function rSplit(a, b) {
-  const parts = [];
-  if (a.y1 < b.y1) parts.push({ x1: a.x1, y1: a.y1, x2: a.x2, y2: b.y1 });
-  if (b.y2 < a.y2) parts.push({ x1: a.x1, y1: b.y2, x2: a.x2, y2: a.y2 });
-  const lo = Math.max(a.y1, b.y1), hi = Math.min(a.y2, b.y2);
-  if (a.x1 < b.x1) parts.push({ x1: a.x1, y1: lo, x2: b.x1, y2: hi });
-  if (b.x2 < a.x2) parts.push({ x1: b.x2, y1: lo, x2: a.x2, y2: hi });
-  return parts;
-}
-class RectUnion {
-  constructor() { this.rects = []; }
-  covers(r) {
-    if (!this.rects.length) return false;
-    let stack = [r];
-    for (const s of this.rects) {
-      const next = [];
-      for (const piece of stack) {
-        if (rContains(s, piece)) continue;
-        if (rIntersects(piece, s)) next.push(...rSplit(piece, s));
-        else next.push(piece);
-      }
-      if (!next.length) return true; // every part of r was eaten
-      stack = next;
-    }
-    return false;
-  }
-  add(r) {
-    if (this.rects.length >= MAX_UNION_RECTS || this.covers(r)) return;
-    let pending = [r];
-    for (const s of this.rects) {
-      const next = [];
-      for (const piece of pending) {
-        if (rIntersects(piece, s)) next.push(...rSplit(piece, s));
-        else next.push(piece);
-      }
-      pending = next;
-      if (!pending.length) return;
-    }
-    this.rects.push(...pending);
-  }
-}
-
-// Which nodes are buried? Walk paint order from the top down: everything at one level is tested
-// against what is already above it before any of that level is added, so siblings never occlude
-// each other.
-function occludedNodes(geo) {
-  const covered = new Set();
-  if (!geo) return covered;
-  const levels = new Map();
-  for (const p of geo.painted) {
-    if (!levels.has(p.paint)) levels.set(p.paint, []);
-    levels.get(p.paint).push(p);
-  }
-  const union = new RectUnion();
-  const byBid = new Map();
-  // A zero-area box (a static <a> wrapping an absolutely placed image, say) has nothing to cover:
-  // any rect "contains" a point, which used to flag such links on every page.
-  for (const [bid, g] of geo.nodes) if (!g.doc && g.rect && g.paint != null && g.rect.x2 > g.rect.x1 && g.rect.y2 > g.rect.y1) byBid.set(bid, g);
-  for (const paint of [...levels.keys()].sort((a, b) => b - a)) {
-    const group = levels.get(paint);
-    for (const [bid, g] of byBid) if (g.paint === paint && union.covers(g.rect)) covered.add(bid);
-    for (const p of group) if (p.opaque) union.add(p.rect);
-  }
-  for (const [bid, g] of geo.nodes) if (g.doc && g.frameOwner != null && covered.has(g.frameOwner)) covered.add(bid);
-  return covered;
-}
-
-// Chrome renders a date/time input by locale but only accepts a value in one wire format, so a model
-// typing "03/15/2026" into a date field it can see as "MM/DD/YYYY" silently sets nothing. Naming the
-// format it must actually type is the whole fix.
-const DATE_FORMATS = { date: 'YYYY-MM-DD', month: 'YYYY-MM', week: 'YYYY-Www', time: 'HH:MM', 'datetime-local': 'YYYY-MM-DDTHH:MM' };
 
 // ---- ref resolution ----
 function refNode(tabId, ref) {
@@ -800,25 +520,8 @@ function refNode(tabId, ref) {
   if (n == null) throw new Error(`unknown ref "${ref}" — take a fresh read_page/dom_query`);
   return n; // { backendNodeId, sessionId }
 }
-// A node inside an in-process child frame (a same-site iframe) shares the top session but lives in
-// its own document. Resolving it in the top frame's world succeeds yet hands back a wrapper whose
-// `document` is the TOP document, so focus checks, elementFromPoint and execCommand all act on the
-// wrong page. read_page records which child frame each such node came from; resolve it there.
-async function objectFor(dbg, backendNodeId, frameId) {
+async function objectFor(dbg, backendNodeId) {
   if (typeof dbg === 'number') dbg = { tabId: dbg };
-  if (frameId) {
-    const ctx = await worldForFrame(dbg, frameId);
-    try {
-      const { object } = await rawCmd(dbg, 'DOM.resolveNode', { backendNodeId, executionContextId: ctx });
-      return object.objectId;
-    } catch (e) {
-      // The child frame navigated since its world was made: drop it and make a fresh one, once.
-      st(dbg.tabId).worlds?.delete(frameWorldKey(dbg, frameId));
-      const fresh = await worldForFrame(dbg, frameId);
-      const { object } = await rawCmd(dbg, 'DOM.resolveNode', { backendNodeId, executionContextId: fresh });
-      return object.objectId;
-    }
-  }
   const { object } = await cmd(dbg, 'DOM.resolveNode', { backendNodeId });
   return object.objectId;
 }
@@ -881,108 +584,6 @@ async function absCenter(tabId, backendNodeId, sessionId) {
   const b = await nodeBox(tabId, backendNodeId, sessionId, 'content');
   if (!b) throw new Error('element has no layout box (display:none or detached) — take a fresh read_page');
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-}
-async function refPoint(tabId, ref) { const { backendNodeId, sessionId } = refNode(tabId, ref); return absCenter(tabId, backendNodeId, sessionId); }
-
-// ---- hit testing ----
-// What the browser would actually deliver a click at this point to. Pierces open shadow roots and
-// same-origin iframes so the answer names the real target, not the outer host/frame element.
-const HIT_TEST_FN = `function(x,y){
-  const desc=(e)=>{ if(!e) return null;
-    const a=(n)=>e.getAttribute&&e.getAttribute(n)||null;
-    const label=(a('aria-label')||e.title||(e.tagName==='INPUT'?(a('placeholder')||a('name')||''):'')||(e.innerText||e.textContent||'').trim()).replace(/\\s+/g,' ').slice(0,120);
-    // Build the most specific selector the element actually supports, preferring stable hooks.
-    // A bare tag+class is often ambiguous, so try distinguishing attributes before falling back,
-    // and report how many elements the result matches so ambiguity is visible rather than assumed.
-    const tag=e.tagName?e.tagName.toLowerCase():'';
-    const q=(s)=>{try{return document.querySelectorAll(s).length}catch{return null}};
-    const cand=[];
-    if(e.id&&!/^[0-9]/.test(e.id)&&/^[\\w-]+$/.test(e.id)) cand.push('#'+CSS.escape(e.id));
-    for(const at of ['data-testid','data-test-id','data-test','data-qa','name']){ const v=a(at); if(v) cand.push(tag+'['+at+'="'+CSS.escape(v)+'"]'); }
-    // any other data-* attribute with a short, distinctive value
-    if(e.attributes) for(const at of e.attributes){ if(/^data-/.test(at.name)&&at.value&&at.value.length<=40&&!/^data-(testid|test-id|test|qa)$/.test(at.name)) cand.push(tag+'['+at.name+'="'+CSS.escape(at.value)+'"]'); }
-    const ar=a('aria-label'); if(ar&&ar.length<=60) cand.push(tag+'[aria-label="'+CSS.escape(ar)+'"]');
-    if(e.classList&&e.classList.length){const c=[...e.classList].filter(c=>/^[\\w-]+$/.test(c)).slice(0,3);if(c.length)cand.push(tag+'.'+c.map(x=>CSS.escape(x)).join('.'));}
-    cand.push(tag);
-    let sel=cand[cand.length-1], n=q(sel);
-    for(const c of cand){ const k=q(c); if(k===1){ sel=c; n=1; break; } if(k!=null&&(n==null||k<n)){ sel=c; n=k; } }
-    const r=e.getBoundingClientRect?e.getBoundingClientRect():null;
-    return { tag, role:a('role')||null, label:label||null, selector:sel, selectorMatches:n,
-             href:a('href'), disabled:!!(e.disabled),
-             box:r?{x:Math.round(r.left),y:Math.round(r.top),width:Math.round(r.width),height:Math.round(r.height)}:null };
-  };
-  let doc=document, el=doc.elementFromPoint(x,y), fx=x, fy=y, frames=0;
-  if(!el) return { hit:null, outside:true };
-  // descend through same-origin iframes and open shadow roots to the innermost real target
-  for(let i=0;i<12;i++){
-    if(el.shadowRoot){ const inner=el.shadowRoot.elementFromPoint(fx,fy); if(inner&&inner!==el){ el=inner; continue; } }
-    if((el.tagName==='IFRAME'||el.tagName==='FRAME')&&el.contentDocument){
-      const r=el.getBoundingClientRect(); const inner=el.contentDocument.elementFromPoint(fx-r.left,fy-r.top);
-      if(inner){ fx-=r.left; fy-=r.top; el=inner; frames++; continue; }
-    }
-    break;
-  }
-  // the nearest clickable ancestor is usually what the user "meant" (text node inside a button)
-  let act=el; for(let i=0;i<8&&act;i++){ const t=act.tagName; if(t==='A'||t==='BUTTON'||t==='INPUT'||t==='SELECT'||t==='TEXTAREA'||t==='LABEL'||act.getAttribute('role')||act.hasAttribute('onclick')||act.tabIndex>=0) break; act=act.parentElement; }
-  const out={ hit:desc(el) };
-  if(act&&act!==el) out.clickable=desc(act);
-  if(frames) out.crossedFrames=frames;
-  return out;
-}`;
-async function hitTest(tabId, x, y) {
-  try {
-    const r = await cmd(tabId, 'Runtime.evaluate', {
-      expression: `(${HIT_TEST_FN})(${Number(x)},${Number(y)})`, returnByValue: true,
-    });
-    return r.result?.value ?? null;
-  } catch { return null; } // hit-testing is advisory — never fail an action because it didn't work
-}
-// Same shape as a hitTest entry, for the element a ref points at — so the two are comparable.
-const DESCRIBE_FN = `function(){
-  const e=this,a=(n)=>e.getAttribute&&e.getAttribute(n)||null;
-  const label=(a('aria-label')||e.title||(e.tagName==='INPUT'?(a('placeholder')||a('name')||''):'')||(e.innerText||e.textContent||'').trim()).replace(/\\s+/g,' ').slice(0,120);
-  const r=e.getBoundingClientRect?e.getBoundingClientRect():null;
-  // disabled: the browser will not deliver the click (the attribute, or a disabled fieldset).
-  // ariaDisabled: only announced as disabled; the element still gets the click and may act on it.
-  let dis=!!e.disabled; if(!dis&&e.closest){const fs=e.closest('fieldset[disabled]'); if(fs&&/^(BUTTON|INPUT|SELECT|TEXTAREA|OPTGROUP|OPTION)$/.test(e.tagName)){const lg=fs.querySelector(':scope>legend'); dis=!(lg&&lg.contains(e));}}
-  return { tag:e.tagName?e.tagName.toLowerCase():'', role:a('role')||null, label:label||null, disabled:dis, ariaDisabled:!dis&&a('aria-disabled')==='true',
-           box:r?{x:Math.round(r.left),y:Math.round(r.top),width:Math.round(r.width),height:Math.round(r.height)}:null };
-}`;
-async function describeNode(tabId, backendNodeId, sessionId, frameId) {
-  try {
-    const dbg = dbgOf(tabId, sessionId);
-    const objectId = await objectFor(dbg, backendNodeId, frameId);
-    const r = await cmd(dbg, 'Runtime.callFunctionOn', { objectId, functionDeclaration: DESCRIBE_FN, returnByValue: true });
-    return r.result?.value ?? null;
-  } catch { return null; }
-}
-// Would a click at this point actually reach the ref's element?
-//
-// Judged by DOM relationship, not geometry: an overlay that covers the target CONTAINS its area, so
-// an overlap test calls that a hit and misses the very case worth reporting. Whereas the element
-// really under the cursor is either the target, inside it (its own label/icon), or the wrapper
-// around it — anything else is something sitting on top.
-const COVERED_FN = `function(x,y){
-  const hit=document.elementFromPoint(x,y);
-  if(!hit) return {covered:true,by:null};
-  if(hit===this||this.contains(hit)||hit.contains(this)) return {covered:false};
-  const a=(n)=>hit.getAttribute&&hit.getAttribute(n)||null;
-  const label=(a('aria-label')||hit.title||(hit.innerText||hit.textContent||'').trim()).replace(/\\s+/g,' ').slice(0,80);
-  return {covered:true,by:{tag:hit.tagName?hit.tagName.toLowerCase():'',label:label||null}};
-}`;
-async function checkCovered(tabId, backendNodeId, sessionId, x, y, frameId) {
-  if (sessionId) return null; // cross-origin frame: the point would need frame-local coords — skip
-  try {
-    // A node in a same-site child frame is covered or not as its <iframe> is: the top document's
-    // elementFromPoint stops at the frame element. Ask about the owner instead.
-    if (frameId) backendNodeId = (await cmd(tabId, 'DOM.getFrameOwner', { frameId })).backendNodeId;
-    const objectId = await objectFor(tabId, backendNodeId);
-    const r = await cmd(tabId, 'Runtime.callFunctionOn', {
-      objectId, functionDeclaration: COVERED_FN,
-      arguments: [{ value: Number(x) }, { value: Number(y) }], returnByValue: true,
-    });
-    return r.result?.value ?? null;
-  } catch { return null; }
 }
 
 // Fill user-entered secrets into the page by selector (top document). Values arrive only here from
@@ -1199,47 +800,6 @@ async function fillField(tabId, dbg, objectId, backendNodeId, sessionId, value, 
   return { got: after.value, secret: info.secret, type: info.type };
 }
 
-// A rich-text editor (TinyMCE, CKEditor 4, old Gmail) is an <iframe> whose document body is the
-// editable region, and the a11y tree offers the iframe as the thing to fill. Filling the iframe
-// element itself only sets a stray property, so step into the frame's document and take its
-// editable body, or its one editable element. Anything else passes through unchanged.
-const FRAME_EDITABLE_FN = `function(){
-  const d = this.ownerDocument ? this.ownerDocument : this; const doc = this.nodeType === 9 ? this : d;
-  const b = doc.body; if (b && b.isContentEditable) return b;
-  const c = [...doc.querySelectorAll('[contenteditable=""],[contenteditable=true],textarea,input:not([type=hidden]):not([type=button]):not([type=submit])')].filter((e) => e.getClientRects().length);
-  return c.length === 1 ? c[0] : null;
-}`;
-async function editableTarget(tabId, node) {
-  let desc;
-  try { desc = (await cmd(dbgOf(tabId, node.sessionId), 'DOM.describeNode', { backendNodeId: node.backendNodeId, depth: 1, pierce: true })).node; } catch { return node; }
-  if (!/^I?FRAME$/.test(desc?.nodeName || '')) return node;
-  const notFound = new Error('fill: this ref is an <iframe> with no single editable region inside — read_page lists the fields in the frame (frame:true); fill one of those');
-  let docDbg, docBid, frameId;
-  if (desc.contentDocument) { docDbg = dbgOf(tabId, node.sessionId); docBid = desc.contentDocument.backendNodeId; frameId = desc.frameId; }
-  else {
-    // Out-of-process frame: its document lives in its own session.
-    const sid = [...st(tabId).frames.entries()].find(([, f]) => f.ownerBackendNodeId === node.backendNodeId)?.[0];
-    if (!sid) throw notFound;
-    docDbg = { tabId, sessionId: sid };
-    docBid = (await cmd(docDbg, 'DOM.getDocument', { depth: 0 })).root.backendNodeId;
-  }
-  const objectId = await objectFor(docDbg, docBid, frameId);
-  const r = await cmd(docDbg, 'Runtime.callFunctionOn', { objectId, functionDeclaration: FRAME_EDITABLE_FN });
-  if (!r.result?.objectId) throw notFound;
-  const { node: target } = await cmd(docDbg, 'DOM.describeNode', { objectId: r.result.objectId });
-  return { backendNodeId: target.backendNodeId, sessionId: typeof docDbg === 'number' ? node.sessionId : docDbg.sessionId, ...(frameId ? { frameId } : {}) };
-}
-
-// ERR_ABORTED means "this navigation did not finish", which is both a refusal (a top-frame data:
-// URL) and a navigation the page itself superseded (a JS redirect, a second navigate). The browser
-// tells them apart: a superseding one starts under a different loaderId, or commits. Wait briefly
-// for either; comparing URLs instead misjudged a redirect still in flight as a refusal.
-async function replacedNavigation(s, t0, loaderId, ms = 600) {
-  const other = () => (s.navCommitTs || 0) >= t0 || (s.lastNavStart && s.lastNavStart.ts >= t0 && s.lastNavStart.loaderId !== loaderId);
-  for (let waited = 0; !other() && waited < ms; waited += 30) await pause(30);
-  return other();
-}
-
 // After an action: did it start a top-level navigation? A link, a submit or a location assignment
 // asks for one while the click is being handled, so once the renderer has answered one more
 // command, a navigation the click caused has already been announced. That round trip costs a few
@@ -1259,17 +819,6 @@ async function settleNavigation(tabId, t0, { commitMs = 3000 } = {}) {
     (s.commitWaiters || (s.commitWaiters = [])).push(wake);
   });
   return ok ? 'committed' : 'pending';
-}
-
-// Resolve once a load event newer than t0 has fired, or after ms. Event-driven, so it returns the
-// moment the page loads rather than on the next poll tick.
-function loadAfter(s, t0, ms) {
-  if ((s.lastLoadTs || 0) > t0) return Promise.resolve(true);
-  return new Promise((res) => {
-    const timer = setTimeout(() => { s.loadWaiters = (s.loadWaiters || []).filter((w) => w !== wake); res(false); }, ms);
-    const wake = () => { clearTimeout(timer); res(true); };
-    (s.loadWaiters || (s.loadWaiters = [])).push(wake);
-  });
 }
 
 // ---- anti-bot challenge handoff ----
@@ -1323,43 +872,6 @@ async function detectChallenge(tabId) {
 async function framesWhileDetached(tabId) {
   const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'ISOLATED', func: () => location.href }).catch(() => []);
   return (res || []).map((r) => r.result).filter((u) => typeof u === 'string');
-}
-// Wait out a challenge: detach, give an invisible check its chance, then hand the tab to the user
-// and wait for the challenge to clear. Polls with chrome.* only, so no debugger is attached while
-// the challenge page runs.
-async function waitOutChallenge(tabId, { timeoutMs = 120000, notify = true } = {}) {
-  const start = Date.now();
-  let ch = await detectChallenge(tabId);
-  if (!ch || !ch.blocking) return { cleared: true, challenge: null, waitedMs: 0, ...(ch ? { widget: ch, note: 'the page embeds a challenge widget but is not blocked by it — carry on' } : {}) };
-  await pauseTab(tabId, { keepHint: true });
-  // Detached, the response header of the next document is not visible to us. The browser still
-  // reports each new document committing in the top frame, which is enough: once one has, the
-  // header that marked the old document no longer describes the page.
-  const onCommit = (d) => { if (d.tabId === tabId && d.frameId === 0) { const st0 = state.get(tabId); if (st0) st0.challengeHint = null; } };
-  try { chrome.webNavigation?.onCommitted?.addListener(onCommit); } catch {}
-  const tabWatch = (id, info) => { if (id === tabId && info.status === 'loading') { const st0 = state.get(tabId); if (st0) st0.challengeHint = null; } };
-  try { chrome.tabs.onUpdated.addListener(tabWatch); } catch {}
-  const deadline = start + Math.min(timeoutMs, 600000);
-  let handedOff = false;
-  while (Date.now() < deadline) {
-    await pause(1000);
-    ch = await detectChallenge(tabId);
-    if (!ch || !ch.blocking) break;
-    // Most invisible checks finish within a few seconds. After that a person is needed.
-    if (!handedOff && Date.now() - start > 6000) {
-      handedOff = true;
-      if (notify) {
-        try { const t = await chrome.tabs.get(tabId); await chrome.windows.update(t.windowId, { focused: true, drawAttention: true }); await chrome.tabs.update(tabId, { active: true }); } catch {}
-        try { await chrome.action.setBadgeBackgroundColor({ color: '#d97706', tabId }); await chrome.action.setBadgeText({ text: '!', tabId }); await chrome.action.setTitle({ title: 'Claude is waiting for you to complete the check on this page', tabId }); } catch {}
-      }
-    }
-  }
-  try { chrome.webNavigation?.onCommitted?.removeListener(onCommit); } catch {}
-  try { chrome.tabs.onUpdated.removeListener(tabWatch); } catch {}
-  const s = state.get(tabId); if (s) s.challengeHint = null;
-  try { await chrome.action.setBadgeText({ text: '', tabId }); await chrome.action.setTitle({ title: 'Better Claude in Chrome', tabId }); } catch {}
-  if (ch && ch.blocking) return { cleared: false, challenge: ch, handedOff, waitedMs: Date.now() - start, note: 'the challenge is still up — the user has not completed it. The debugger stays detached until the next action on this tab.' };
-  return { cleared: true, handedOff, waitedMs: Date.now() - start };
 }
 
 const handoffs = new Map();
@@ -1446,27 +958,14 @@ chrome.action.onClicked.addListener(tab => {
 });
 const HAND_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAA4ElEQVR42u3bSRKCQAwFUFde2bN6Gr2AA1Kdoc1LFXv+gwKaTi4XpdLqfrs+jhzjAv8VyKrQ22FEB28LkR28FUR1+DKELsFLILqGT0HoHj4UYZfwIQi7hV+KsGv4ZQirT+hbtQKIuCLZAKcRom7JCoBTCKMBIh9KVQA/IYwGiH4tVQIcQgAwGSDjy6wa4CMCAACDAbJWZx0AXiIAAAAAAAAAAACMBbAWALD/LhCAXf4Ktd4rBDAdwM4QAJujADRIaJEBEIaQCaBRUqusZmnt8gYmjMwYmjI2Z3DS6KxS7+oJcLt4yi0GGyIAAAAASUVORK5CYII=';
 
-// ---- key map for press_key ----
 const KEYS = {
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
-  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
-  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
   Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
-  Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
-  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
-  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
-  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
-  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
-  Home: { key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 },
-  End: { key: 'End', code: 'End', windowsVirtualKeyCode: 35 },
-  PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
-  PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
 };
 
 const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox',
   'radio', 'switch', 'slider', 'spinbutton', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
-  'tab', 'option', 'listbox', 'textarea', 'colorwell', 'date', 'datetime',
-  'clickable']); // our own role for a role-less element that the page makes clickable (see readPage)
+  'tab', 'option', 'listbox', 'textarea', 'colorwell', 'date', 'datetime']);
 
 // Icon-font glyphs surface as Private-Use-Area codepoints — meaningless to the model. Collapse to [icon].
 function cleanName(s) {
@@ -1515,7 +1014,7 @@ async function captureShot(tabId, p = {}) {
   let space = 'viewport', origin = { x: 0, y: 0 }, srcW = geo.viewport.width, srcH = geo.viewport.height;
 
   if (p.ref != null) { // just this element
-    const { backendNodeId, sessionId, frameId } = refNode(tabId, p.ref);
+    const { backendNodeId, sessionId } = refNode(tabId, p.ref);
     const dbg = dbgOf(tabId, sessionId);
     await cmd(dbg, 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
     // captureScreenshot's clip is in DOCUMENT space while getBoxModel reports VIEWPORT space, so the
@@ -1545,7 +1044,7 @@ async function captureShot(tabId, p = {}) {
     // One canvas pass does both the downscale and the mark overlay, so badges stay crisp and the
     // annotation is drawn in FINAL image coordinates (what the model will actually read off).
     const fit = Math.min(1, VISION_MAX_EDGE / Math.max(imgW, imgH), Math.sqrt(VISION_MAX_PIXELS / (imgW * imgH)));
-    const needsDraw = fit < 1 || (marks && marks.length) || p.point;
+    const needsDraw = fit < 1 || (marks && marks.length);
     if (needsDraw) {
       const outW = Math.max(1, Math.round(imgW * fit)), outH = Math.max(1, Math.round(imgH * fit));
       const canvas = new OffscreenCanvas(outW, outH);
@@ -1553,7 +1052,6 @@ async function captureShot(tabId, p = {}) {
       ctx.drawImage(bmp, 0, 0, outW, outH);
       const toImg = (outW / srcW); // CSS px in the captured rect -> final image px
       if (marks && marks.length) drawMarks(ctx, marks, origin, toImg, outW, outH);
-      if (p.point) drawProbePoint(ctx, (p.point.x - origin.x) * toImg, (p.point.y - origin.y) * toImg);
       data = await canvasToB64(canvas);
       imgW = outW; imgH = outH;
     }
@@ -1567,43 +1065,10 @@ async function captureShot(tabId, p = {}) {
     capturedCssSize: { width: srcW, height: srcH },
     viewport: geo.viewport, scroll: geo.scroll, ts: Date.now(),
   };
-  st(tabId).lastShot = shot; // lets a later {space:"image"} coordinate be translated exactly
   return { image: data, shot, marks };
 }
 
-// ---- coordinate spaces ----
-// "viewport" (default) = CSS px from the viewport's top-left — what CDP Input actually consumes.
-// "page"              = CSS px from the document's top-left (a full-page screenshot's space).
-// "image"             = pixels in the last screenshot returned for this tab.
-async function toViewport(tabId, x, y, space) {
-  const sp = space || 'viewport';
-  if (sp === 'viewport') return { x, y };
-  if (sp === 'page') { // document coords — the LIVE scroll offset, not whatever a stale shot recorded
-    const { scroll } = await pageGeometry(tabId);
-    return { x: x - scroll.x, y: y - scroll.y };
-  }
-  if (sp === 'image') {
-    const shot = state.get(tabId)?.lastShot;
-    if (!shot) throw new Error('space:"image" refers to the last screenshot of this tab — take one first');
-    const cx = shot.origin.x + x / shot.scale, cy = shot.origin.y + y / shot.scale;
-    if (shot.space !== 'page') return { x: cx, y: cy };
-    // The shot was document-space; convert through the live scroll so a scroll since the capture
-    // shifts the point instead of silently aiming at the wrong row.
-    const { scroll } = await pageGeometry(tabId);
-    return { x: cx - scroll.x, y: cy - scroll.y };
-  }
-  throw new Error(`unknown coordinate space "${sp}" — use "viewport", "page" or "image"`);
-}
-// Resolve a tool's target point to viewport CSS px, whatever space it was expressed in.
-async function pointOf(tabId, p) {
-  if (p.x == null || p.y == null) return null;
-  return toViewport(tabId, p.x, p.y, p.space);
-}
-
 // ---- set-of-mark annotation ----
-// Label every interactable element in the shot with the SAME ref that `click{ref}` takes. This
-// turns "read a pixel off the picture and hope" into "name the badge you can see" — the model gets
-// to work visually while the actual click still resolves through the element, so it cannot miss.
 const MARK_COLORS = ['#e11d48', '#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2'];
 
 async function collectMarks(tabId, { space, origin, srcW, srcH, scroll }) {
@@ -1696,18 +1161,6 @@ function drawMarks(ctx, marks, origin, toImg, outW, outH) {
   }
 }
 
-// Crosshair + ring marking exactly where a probed/clicked point landed.
-function drawProbePoint(ctx, x, y) {
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-  for (const r of [11, 9]) { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); ctx.strokeStyle = '#e11d48'; }
-  ctx.beginPath();
-  ctx.moveTo(x - 18, y); ctx.lineTo(x - 4, y); ctx.moveTo(x + 4, y); ctx.lineTo(x + 18, y);
-  ctx.moveTo(x, y - 18); ctx.lineTo(x, y - 4); ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 18);
-  ctx.stroke();
-  ctx.fillStyle = '#e11d48'; ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
-}
-
 // Quote the page's own new errors, not a third-party beacon's: those are what an action can cause
 // and what the agent can do something about. Errors without a URL (the page's console calls and
 // thrown exceptions) count as the page's.
@@ -1727,18 +1180,6 @@ function siteOf(host) {
   return parts.slice(-n).join('.');
 }
 
-// The page's visible text, frames included: same-origin iframes are read through contentDocument
-// (recursively), cross-origin ones through their own sessions. Each part is innerText, so hidden
-// text, <script> and <style> stay out of it.
-const FRAME_TEXT_EXPR = `(()=>{const out=[];const walk=(d,depth)=>{if(!d||depth>8)return;out.push(d.body?d.body.innerText:'');for(const f of d.querySelectorAll('iframe,frame')){let c=null;try{c=f.contentDocument;}catch{}if(c)walk(c,depth+1);}};walk(document,0);return out;})()`;
-async function pageTexts(tabId) {
-  const parts = [];
-  const read = async (dbg) => { try { const r = await cmd(dbg, 'Runtime.evaluate', { expression: FRAME_TEXT_EXPR, returnByValue: true }); for (const t of r.result?.value || []) if (t) parts.push(t); } catch {} };
-  await read(tabId);
-  for (const sessionId of st(tabId).frames.keys()) await read({ tabId, sessionId });
-  return parts;
-}
-
 // chrome.tabs.get() reports an EMPTY url for a tab whose navigation hasn't committed yet — which is
 // exactly the moment after a fresh attach or a just-started load, so the status header could come
 // back with url:null and read as "we lost the page" when nothing was wrong. Fall back to the
@@ -1753,21 +1194,8 @@ async function tabUrl(tabId, tab) {
   } catch { return null; }
 }
 
-// Actions that change page/UI state — attach a cheap status header (post-action url/title + new
-// console error/warning counts) so the model can often skip a follow-up read_page. Best-effort:
-// a failure here never affects the action's own result.
-const ACTION_METHODS = new Set(['click', 'fill', 'typeText', 'pressKey', 'selectOption', 'scroll', 'drag', 'navigate', 'reload', 'hover', 'goBack', 'goForward', 'setFiles', 'handleDialog']);
-// Heuristic over the a11y tree (main + cross-origin frames): rank interactive nodes by fuzzy match
-// against the words of a query. Refs minted here use an 'f' prefix with the same monotonic seq, so
-// they never clobber read_page's.
-// Words that say how to refer to an element, not which one: "the Delete account button" names the
-// element by "delete account". Scoring them let "button" match every button and "the" match most
-// names, so a request for something absent came back "ambiguous" with unrelated buttons.
-const QUERY_STOPWORDS = new Set(['the', 'a', 'an', 'this', 'that', 'my', 'on', 'in', 'of', 'to', 'for', 'and', 'or', 'with', 'at', 'by', 'from', 'field', 'input', 'box', 'element', 'control', 'icon']);
-const ROLE_WORDS = { button: ['button'], btn: ['button'], link: ['link'], checkbox: ['checkbox'], radio: ['radio'], textbox: ['textbox', 'searchbox'], tab: ['tab'], menu: ['menu', 'menuitem'], option: ['option'], switch: ['switch'], slider: ['slider'], dropdown: ['combobox', 'listbox'], combobox: ['combobox'], select: ['combobox', 'listbox'], heading: ['heading'], image: ['image', 'img'] };
 // Every a11y node one session can see: its root document plus each same-site child frame, which
-// shares the session but which getFullAXTree without a frameId leaves out. Child-frame nodes carry
-// __frameId so their refs resolve in that frame's document. null when the session cannot be read.
+// shares the session but which getFullAXTree without a frameId leaves out. null when the session cannot be read.
 async function sessionAXNodes(dbg) {
   let nodes;
   try { nodes = (await cmd(dbg, 'Accessibility.getFullAXTree', {})).nodes; } catch { return null; }
@@ -1776,122 +1204,10 @@ async function sessionAXNodes(dbg) {
     const walk = (ft) => { for (const c of ft.childFrames || []) { kids.push(c.frame.id); walk(c); } };
     walk((await cmd(dbg, 'Page.getFrameTree')).frameTree);
     for (const frameId of kids) {
-      try { nodes = nodes.concat((await cmd(dbg, 'Accessibility.getFullAXTree', { frameId })).nodes.map((n) => ({ ...n, __frameId: frameId }))); } catch { /* out-of-process child: its own session covers it */ }
+      try { nodes = nodes.concat((await cmd(dbg, 'Accessibility.getFullAXTree', { frameId })).nodes); } catch { /* out-of-process child: its own session covers it */ }
     }
   } catch { /* frame tree unavailable — the root document still reads */ }
   return nodes;
-}
-async function findCandidates(tabId, query) {
-  const s = st(tabId);
-  const q = String(query || '').toLowerCase().trim();
-  const words = q.split(/[\s"'“”‘’]+/).filter(Boolean);
-  // Role words only steer: they boost a candidate with that role, never make a match on their own.
-  const roleHints = new Set(words.flatMap((w) => ROLE_WORDS[w] || []));
-  let terms = words.filter((w) => !QUERY_STOPWORDS.has(w) && !ROLE_WORDS[w]);
-  // A query that is only role words ("the button") still needs something to match on.
-  const roleOnly = !terms.length && roleHints.size > 0;
-  if (!terms.length && !roleOnly) terms = words;
-  const scored = [];
-  for (const sessionId of [undefined, ...s.frames.keys()]) {
-    const nodes = await sessionAXNodes(dbgOf(tabId, sessionId));
-    if (!nodes) continue;
-    for (const n of nodes) {
-      if (n.ignored || n.backendDOMNodeId == null) continue;
-      const role = n.role?.value || ''; const name = (n.name?.value || '').trim();
-      if (!INTERACTIVE.has(role) && !name) continue;
-      const hay = name.toLowerCase();
-      let score = 0, full = false;
-      if (roleOnly) { if (!roleHints.has(role.toLowerCase())) continue; score = 1; }
-      else {
-        let hits = 0;
-        for (const t of terms) if (hay.includes(t)) { score += t.length; hits++; }
-        if (score <= 0) continue; // the name must carry the match; a role alone is not one
-        full = hits === terms.length;
-        if (hay && q.includes(hay)) score += 5;
-        if (roleHints.has(role.toLowerCase())) score += 3;
-      }
-      const ref = 'f' + (++s.seq); s.refs.set(ref, { backendNodeId: n.backendDOMNodeId, sessionId, ...(n.__frameId ? { frameId: n.__frameId } : {}) });
-      scored.push({ ref, role, name: cleanName(name).slice(0, 160), score, full: roleOnly || full, ...(sessionId || n.__frameId ? { frame: true } : {}) });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score);
-  return scored;
-}
-
-// Rank the interactive elements an intent could mean. Controls first: a button's label is also
-// published as a StaticText, and letting the twin compete makes every intent look ambiguous.
-// Only a candidate whose name carries EVERY content word of the intent counts: "Delete account"
-// sharing "delete" with "Delete order" is exactly the near miss that must never be clicked.
-async function intentCandidates(tabId, intent) {
-  const all = await findCandidates(tabId, intent);
-  const controls = all.filter((c) => INTERACTIVE.has(c.role));
-  const pool = controls.length ? controls : all;
-  const full = pool.filter((c) => c.full);
-  full.near = pool.filter((c) => !c.full).slice(0, 3);
-  full.pool = pool; // every ranked candidate, for confirming a selector against the intent
-  return full;
-}
-
-// Let any ref-taking tool accept a CSS `selector` instead, resolved here so all of them gain it at
-// once. With an `intent` as well, the selector is checked against what it hit and, if it hits
-// nothing, the intent is searched for — so a step written yesterday survives a renamed id today. Saves the dom_query round trip when you already know the selector — and it is strict on
-// purpose: matching several elements is an ambiguous instruction, not a licence to take the first.
-const REF_TOOLS = new Set(['click', 'fill', 'typeText', 'pressKey', 'selectOption', 'scroll', 'hover', 'drag', 'setFiles', 'selectText', 'generateLocator', 'screenshot', 'validate']);
-const NEEDS_TARGET = new Set(['fill', 'selectOption', 'selectText', 'setFiles', 'generateLocator', 'markRef']);
-async function resolveSelector(method, p) {
-  if (p && NEEDS_TARGET.has(method) && p.ref == null && !p.selector && !p.intent) {
-    throw new Error('pass a target: ref (from read_page/dom_query/find), a unique CSS selector, or an intent like "the Email field"');
-  }
-  if (!p || !REF_TOOLS.has(method) || p.tabId == null || p.ref) return p;
-  if (!p.selector && !p.intent) return p;
-  await need(p.tabId);
-  const s = st(p.tabId);
-  const byIntent = async (why) => {
-    const cands = await intentCandidates(p.tabId, p.intent);
-    const top = cands[0], second = cands[1];
-    // Take the intent only when it is unambiguous: a single hit, or a clear leader.
-    // A clear leader: half again the runner-up, or three points clear of it. "save the order"
-    // scores Save 9 to Delete 5 — a clear pick, and a 2x rule would have called that ambiguous.
-    if (top && (!second || top.score >= second.score * 1.5 || top.score - second.score >= 3)) return { ...p, ref: top.ref, resolvedBy: 'intent', ...(why ? { note: why } : {}) };
-    const list = cands.slice(0, 5).map((c) => `${c.ref} ${c.role} "${c.name}"`).join('; ');
-    if (!top) {
-      const near = (cands.near || []).map((c) => `${c.ref} ${c.role} "${c.name}"`).join('; ');
-      throw new Error(`${why ? why + '; and ' : ''}nothing on the page matches intent ${JSON.stringify(p.intent)}${near ? ` (partial matches, not taken: ${near})` : ''} — read_page or find to see what is there, and target by ref`);
-    }
-    throw new Error(`${why ? why + '; and ' : ''}intent ${JSON.stringify(p.intent)} is ambiguous — candidates: ${list}. Pick one by ref.`);
-  };
-  if (!p.selector) return byIntent('');
-  const { root } = await cmd(p.tabId, 'DOM.getDocument', { depth: 0 });
-  const { nodeIds } = await cmd(p.tabId, 'DOM.querySelectorAll', { nodeId: root.nodeId, selector: p.selector });
-  if (!nodeIds.length) {
-    if (p.intent) return byIntent(`selector ${JSON.stringify(p.selector)} matched nothing`);
-    throw new Error(`selector ${JSON.stringify(p.selector)} matched no element — check it with dom_query, or target by ref from read_page (a selector cannot cross into a cross-origin frame)`);
-  }
-  if (nodeIds.length > 1) throw new Error(`selector ${JSON.stringify(p.selector)} matched ${nodeIds.length} elements — narrow it, or pick one with dom_query and act by ref`);
-  const { node } = await cmd(p.tabId, 'DOM.describeNode', { nodeId: nodeIds[0] });
-  if (p.intent) {
-    // The selector narrows; the intent confirms. Confirmation means: among everything on the page
-    // the intent could mean, the selector's element ranks first. A shared word is not agreement —
-    // "save the order" overlaps "Delete order" on "order", and that is exactly the click that does
-    // damage when a stale id now points at the wrong control.
-    const cands = (await intentCandidates(p.tabId, p.intent)).pool;
-    const mine = cands.find((c) => s.refs.get(c.ref)?.backendNodeId === node.backendNodeId);
-    const best = cands[0];
-    if (mine) {
-      if (best && best.score > mine.score) throw new Error(`selector ${JSON.stringify(p.selector)} resolves to "${mine.name}", but ${JSON.stringify(p.intent)} points more strongly at ${best.ref} ${best.role} "${best.name}". Refusing; re-target by ref.`);
-    } else {
-      // Not in the a11y candidates at all. That is what a role-less clickable looks like, not
-      // evidence of disagreement — so judge by the element's own label, strictly: one text must
-      // contain the other. A label that says something else entirely is the stale-id case.
-      let label = '';
-      try { const objectId = await objectFor(p.tabId, node.backendNodeId); const r = await cmd(p.tabId, 'Runtime.callFunctionOn', { objectId, functionDeclaration: DESCRIBE_FN, returnByValue: true }); label = String(r.result?.value?.label || '').toLowerCase().trim(); } catch {}
-      const want = String(p.intent).toLowerCase().trim();
-      if (label && !label.includes(want) && !want.includes(label)) throw new Error(`selector ${JSON.stringify(p.selector)} resolves to "${label}", which does not look like ${JSON.stringify(p.intent)}${best ? ` — the intent points at ${best.ref} ${best.role} "${best.name}"` : ''}. Refusing; re-target by ref from a fresh read_page.`);
-    }
-  }
-  const ref = 's' + (++s.seq);
-  s.refs.set(ref, { backendNodeId: node.backendNodeId, sessionId: undefined });
-  return { ...p, ref };
 }
 
 // Hosts a public page has no business pointing the extension at: loopback, RFC 1918, link-local,
@@ -1916,9 +1232,8 @@ const challengeNext = (challenge) => challenge.blocking ? 'an anti-bot check is 
 async function handle(method, p) {
   // Load new extension code without a trip to chrome://extensions (development: setup and tests).
   if (method === 'reloadExtension') { setTimeout(() => chrome.runtime.reload(), 50); return { ok: true, version: chrome.runtime.getManifest().version }; }
-  p = await resolveSelector(method, p);
   const tabId = p && p.tabId;
-  const track = ACTION_METHODS.has(method) && tabId != null;
+  const track = method === 'handleDialog' && tabId != null;
   if ((track || method === 'humanInput' || method === 'executeCdp') && state.get(tabId)?.attached) st(tabId).lastActionTs = Date.now();
   const before = track ? (state.get(tabId)?.console.length ?? 0) : 0;
   const dialogBefore = tabId != null ? state.get(tabId)?.dialog : null;
@@ -1926,18 +1241,8 @@ async function handle(method, p) {
   // A JS dialog holds the renderer: anything that reads or drives the page would hang, or, where a
   // helper swallows the error, come back looking like an empty page. Refuse up front instead.
   if (dialogBefore && !DIALOG_SAFE.has(method)) throw dialogError(dialogBefore);
-  let result;
-  try { result = await dispatch(method, p); }
-  catch (e) {
-    // A key or keystroke whose handler opened a dialog did land; report it like a click does. Only
-    // when the dialog appeared during this call — one that was already up is a plain error.
-    if (!e.dialogOpen || dialogBefore || !(method === 'pressKey' || method === 'typeText')) throw e;
-    result = { ok: true, openedDialog: { ...e.dialogOpen, next: 'the page is frozen until you answer it: dialog_handle {accept:true|false, promptText?}' }, ...(method === 'typeText' ? { note: 'typing stopped when the dialog opened' } : {}) };
-  }
-  if (method === 'pageStatus') return result;
-  // Say when the target came from a fallback: the caller asked for a selector and got the intent.
-  if (p && p.resolvedBy && result && typeof result === 'object' && !result.__image) result = { ...result, resolvedBy: p.resolvedBy, ...(p.note ? { note: p.note } : {}) };
-  if (track && result && typeof result === 'object' && !result.__image) {
+  const result = await dispatch(method, p);
+  if (track) {
     try {
       const tab = await chrome.tabs.get(tabId);
       const fresh = state.get(tabId)?.console.slice(before) || [];
@@ -2023,57 +1328,6 @@ async function dispatch(method, p) {
       return { ok: true, result: result === undefined ? null : result };
     }
 
-    // Read one of the user's tabs WITHOUT claiming it: no debugger attach, so no "being debugged"
-    // banner and nothing taken away from them. This is the right tool for "what does that other tab
-    // say" — claiming a tab to read one number is disproportionate and visible to the user.
-    // Cursor-paged so an observe-act-observe loop reads exactly the events its action caused:
-    // read once to learn the cursor, act, then read from that cursor.
-    // Emulation is a set of independent overrides; each key given is applied, `reset:true` clears
-    // them all. Unlike screenshots, nothing here is undone for you at the end of a task.
-    case 'emulate': {
-      await need(p.tabId);
-      const applied = {};
-      if (p.reset) {
-        await cmd(p.tabId, 'Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
-        await cmd(p.tabId, 'Network.emulateNetworkConditions', NETWORK_PRESETS.none).catch(() => {});
-        await cmd(p.tabId, 'Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: '' }] }).catch(() => {});
-        await cmd(p.tabId, 'Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
-        await cmd(p.tabId, 'Emulation.clearGeolocationOverride').catch(() => {});
-        await cmd(p.tabId, 'Network.setExtraHTTPHeaders', { headers: {} }).catch(() => {});
-        await cmd(p.tabId, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
-        await cmd(p.tabId, 'Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
-        applied.reset = true;
-      }
-      if (p.cpuThrottlingRate != null) { await cmd(p.tabId, 'Emulation.setCPUThrottlingRate', { rate: Math.max(1, Number(p.cpuThrottlingRate)) }); applied.cpuThrottlingRate = Number(p.cpuThrottlingRate); }
-      if (p.networkConditions != null) {
-        const key = String(p.networkConditions).toLowerCase();
-        const preset = NETWORK_PRESETS[key]; if (!preset) throw new Error(`networkConditions must be one of: ${Object.keys(NETWORK_PRESETS).join(', ')}`);
-        await cmd(p.tabId, 'Network.emulateNetworkConditions', preset); applied.networkConditions = key;
-      }
-      if (p.colorScheme != null) { const v = String(p.colorScheme); await cmd(p.tabId, 'Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: v === 'auto' ? '' : v }] }); applied.colorScheme = v; }
-      if (p.userAgent != null) { await cmd(p.tabId, 'Emulation.setUserAgentOverride', { userAgent: String(p.userAgent) }); applied.userAgent = String(p.userAgent) || '(cleared)'; }
-      if (p.geolocation != null) {
-        if (p.geolocation === '' || p.geolocation === null) { await cmd(p.tabId, 'Emulation.clearGeolocationOverride'); applied.geolocation = '(cleared)'; }
-        else { const [lat, lng] = String(p.geolocation).split(',').map(Number); if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error('geolocation must be "lat,lng"'); await cmd(p.tabId, 'Emulation.setGeolocationOverride', { latitude: lat, longitude: lng, accuracy: 10 }); applied.geolocation = { lat, lng }; }
-      }
-      if (p.extraHttpHeaders != null) { await cmd(p.tabId, 'Network.setExtraHTTPHeaders', { headers: p.extraHttpHeaders || {} }); applied.extraHttpHeaders = Object.keys(p.extraHttpHeaders || {}); }
-      if (p.viewport != null) {
-        if (!p.viewport) { await cmd(p.tabId, 'Emulation.clearDeviceMetricsOverride'); applied.viewport = '(cleared)'; }
-        else {
-          // "WxHxDPR[,mobile][,touch][,landscape]" — the same shorthand Chrome DevTools MCP takes.
-          const [dims, ...flags] = String(p.viewport).split(',').map((x) => x.trim().toLowerCase());
-          const [w, h, dpr] = dims.split('x').map(Number);
-          if (!(w > 0 && h > 0)) throw new Error('viewport must be "WIDTHxHEIGHT[xDPR][,mobile][,touch][,landscape]"');
-          const mobile = flags.includes('mobile'), landscape = flags.includes('landscape');
-          await cmd(p.tabId, 'Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: dpr > 0 ? dpr : 1, mobile, screenOrientation: landscape ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 } });
-          if (flags.includes('touch') || mobile) await cmd(p.tabId, 'Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-          applied.viewport = { width: w, height: h, dpr: dpr > 0 ? dpr : 1, mobile, touch: flags.includes('touch') || mobile, landscape };
-        }
-      }
-      if (!Object.keys(applied).length) throw new Error('emulate: nothing to apply — pass cpuThrottlingRate / networkConditions / colorScheme / userAgent / geolocation / extraHttpHeaders / viewport, or reset:true');
-      return { ok: true, applied };
-    }
-
     case 'perfStart': {
       await need(p.tabId);
       const s = st(p.tabId);
@@ -2085,17 +1339,7 @@ async function dispatch(method, p) {
       await cmd(p.tabId, 'Runtime.evaluate', { expression: PERF_COLLECTOR }).catch(() => {}); // and for the current document
       await cmd(p.tabId, 'Tracing.start', { categories: TRACE_CATEGORIES.join(','), transferMode: 'ReturnAsStream', options: 'sampling-frequency=10000' });
       s.tracing = { startedAt: Date.now(), scriptId: identifier };
-      let loaded = null;
-      if (p.reload) {
-        // Measuring a load means waiting for it. Return only once the load event has fired and the
-        // largest paint has had a moment to settle, so a stop immediately afterwards is meaningful.
-        const t0 = Date.now();
-        await cmd(p.tabId, 'Page.reload', { ignoreCache: !!p.ignoreCache });
-        for (let i = 0; i < 300; i++) { if ((s.lastLoadTs || 0) > t0) break; await new Promise((r) => setTimeout(r, 100)); }
-        loaded = (s.lastLoadTs || 0) > t0;
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      return { ok: true, tracing: true, ...(p.reload ? { reloaded: true, loaded } : {}), note: (p.reload && !loaded ? 'load event not seen within 30s — metrics may be partial. ' : '') + 'Interact with the page if you want INP; then perf_trace {action:"stop"}.' };
+      return { ok: true, tracing: true, note: 'Interact with the page if you want INP; then perf_trace {action:"stop"}.' };
     }
 
     case 'perfStop': {
@@ -2138,32 +1382,6 @@ async function dispatch(method, p) {
       return { metrics: m, durationMs, trace, traceBytes: bytes, ...(truncated ? { truncated: true } : {}) };
     }
 
-    // Watch the USER drive, and turn it into a script. Events reach the extension through a
-    // Runtime binding, so nothing is lost when the page navigates; the binding is reinstalled on
-    // every new document. The durable locator is computed in the page at event time, because by
-    // the time anyone asks later the element may be gone.
-    case 'userRecordStart': {
-      await need(p.tabId);
-      const s = st(p.tabId);
-      if (s.userRec) throw new Error('already recording the user on this tab');
-      // Binding and recorder both live in our isolated world: the page shares the DOM events it
-      // fires but cannot see the binding or the recorder's state.
-      await cmd(p.tabId, 'Runtime.addBinding', { name: '__cbbUserEvent', executionContextName: WORLD });
-      const { identifier } = await cmd(p.tabId, 'Page.addScriptToEvaluateOnNewDocument', { source: USER_RECORDER, worldName: WORLD });
-      await cmd(p.tabId, 'Runtime.evaluate', { expression: USER_RECORDER }).catch(() => {});
-      s.userRec = { scriptId: identifier, events: [], startedAt: Date.now(), startUrl: (await chrome.tabs.get(p.tabId)).url };
-      return { ok: true, recording: true, note: 'Recording what the user does in this tab. Stop with user_record {action:"stop"}.' };
-    }
-    case 'userRecordStop': {
-      const s = st(p.tabId);
-      if (!s.userRec) throw new Error('not recording the user on this tab');
-      const rec = s.userRec; s.userRec = null;
-      await cmd(p.tabId, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: rec.scriptId }).catch(() => {});
-      await cmd(p.tabId, 'Runtime.removeBinding', { name: '__cbbUserEvent' }).catch(() => {});
-      await cmd(p.tabId, 'Runtime.evaluate', { expression: 'window.__cbbUserRecStop && window.__cbbUserRecStop()' }).catch(() => {});
-      return { events: rec.events, startUrl: rec.startUrl, durationMs: Date.now() - rec.startedAt, ...(p.cancel ? { cancelled: true } : {}) };
-    }
-
     case 'grabFrame': {
       await need(p.tabId);
       const s = st(p.tabId);
@@ -2172,6 +1390,8 @@ async function dispatch(method, p) {
       return { data: await grab };
     }
 
+    // Cursor-paged so an observe-act-observe loop reads exactly the events its action caused:
+    // read once to learn the cursor, act, then read from that cursor.
     case 'cdpEvents': {
       await need(p.tabId);
       const s = st(p.tabId);
@@ -2186,101 +1406,24 @@ async function dispatch(method, p) {
         boot: BOOT,
         cursor: all.length ? all[all.length - 1].sequence : (s.evSeq || 0),
         events: hits, hasMore, truncated: !!s.evTruncated,
-        ...(p.clear ? (s.events = [], s.evTruncated = false, { cleared: true }) : {}),
       };
     }
 
-    // A ref is a pointer into THIS session's tree — it dies with the page. A locator is a rule for
-    // finding the element again tomorrow, in a `run` script or a saved flow. This converts one to
-    // the other, walking the durability ladder and reporting how many elements each candidate
-    // actually matches, so a suggestion that is already ambiguous is visibly ambiguous.
-    // Hand a read_page/dom_query ref to a run script: tag its element so the script's own locator
-    // engine can find it by CSS. The attribute is unique per call and only marks the node.
-    // The status header an action carries, on demand: for a run script (which drives the page
-    // through many calls and reports once) and for read_page, so a blocking challenge surfaces there too.
-    case 'pageStatus': {
-      const tab = await chrome.tabs.get(p.tabId);
-      const challenge = await detectChallenge(p.tabId).catch(() => null);
-      const dialog = state.get(p.tabId)?.dialog;
-      return { url: await tabUrl(p.tabId, tab), title: tab.title || null, ...(dialog ? { openDialog: dialog } : {}), ...(challenge ? { challenge: { ...challenge, next: challengeNext(challenge) } } : {}) };
-    }
     case 'markRef': {
       await need(p.tabId);
-      const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
+      const { backendNodeId, sessionId } = refNode(p.tabId, p.ref);
       const dbg = dbgOf(p.tabId, sessionId);
-      const objectId = await objectFor(dbg, backendNodeId, frameId);
+      const objectId = await objectFor(dbg, backendNodeId);
       const token = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const r = await cmd(dbg, 'Runtime.callFunctionOn', { objectId, returnByValue: true, arguments: [{ value: token }],
         functionDeclaration: 'function(t){ const el = this.nodeType === 3 ? this.parentElement : this; if (!el || !el.setAttribute) return null; if (!el.hasAttribute("data-cbb-ref")) el.setAttribute("data-cbb-ref", t); return el.getAttribute("data-cbb-ref"); }' });
       if (!r.result?.value) throw new Error(`ref "${p.ref}" is not an element a script can target — take a fresh read_page`);
       return { selector: `[data-cbb-ref="${r.result.value}"]` };
     }
-    // Remove the marks page.ref left, once the script that needed them has finished.
-    case 'clearRefMarks': {
-      await need(p.tabId);
-      await cmd(p.tabId, 'Runtime.evaluate', { expression: 'for (const d of [document, ...[...document.querySelectorAll("iframe")].map((f) => { try { return f.contentDocument; } catch { return null; } })]) if (d) for (const el of d.querySelectorAll("[data-cbb-ref]")) el.removeAttribute("data-cbb-ref"); true', returnByValue: true }).catch(() => {});
-      return { ok: true };
-    }
-    case 'generateLocator': {
-      await need(p.tabId);
-      const s = st(p.tabId);
-      const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
-      const dbg = dbgOf(p.tabId, sessionId);
-      const objectId = await objectFor(dbg, backendNodeId, frameId);
-      const r = await cmd(dbg, 'Runtime.callFunctionOn', {
-        objectId, returnByValue: true,
-        functionDeclaration: `function(){
-          const el = this.nodeType === 3 ? this.parentElement : this;
-          if (!el || !el.tagName) return null;
-          const doc = el.ownerDocument;
-          const count = (sel) => { try { return doc.querySelectorAll(sel).length; } catch { return -1; } };
-          const esc = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\\\]/g, '\\\\$&'));
-          const at = (n) => (el.getAttribute ? el.getAttribute(n) : null);
-          const tag = el.tagName.toLowerCase();
-          const cands = [];
-          const add = (kind, selector) => { if (selector) cands.push({ kind, selector, count: count(selector) }); };
-          const testid = at('data-testid') || at('data-test-id') || at('data-test');
-          if (testid) add('testid', '[data-testid="' + testid + '"]');
-          // An id that looks generated (long hex, framework churn) is not durable, so don't lead with it.
-          if (el.id && !/^[0-9]|:r[0-9a-z]+:|^[0-9a-f]{8,}$/i.test(el.id)) add('id', '#' + esc(el.id));
-          for (const a of ['data-cy', 'data-qa', 'data-id', 'name']) { const v = at(a); if (v) add('attr', tag + '[' + a + '="' + v + '"]'); }
-          const href = at('href');
-          if (href && !/^https?:\\/\\/|^#$/.test(href)) add('href', 'a[href="' + href + '"]');
-          const type = at('type'); if (type && /^(input|button)$/.test(tag)) add('type', tag + '[type="' + type + '"]');
-          add('tag', tag);
-          return {
-            tag, text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
-            ariaLabel: at('aria-label'), candidates: cands,
-          };
-        }`,
-      });
-      const info = r.result?.value;
-      if (!info) throw new Error('that ref no longer resolves to an element — take a fresh read_page');
 
-      // Role + accessible name is usually the most readable durable locator, and its uniqueness is
-      // free: the tree from the last read_page already says how many elements share the pair.
-      const ax = s.ax;
-      let semantic = null;
-      if (ax) {
-        const me = [...ax.values()].find((e) => e.ref === p.ref);
-        if (me && me.name) {
-          const same = [...ax.values()].filter((e) => e.role === me.role && e.name === me.name).length;
-          semantic = { kind: 'role', locator: `page.getByRole(${JSON.stringify(String(me.role).toLowerCase())}, { name: ${JSON.stringify(me.name)} })`, count: same };
-        }
-      }
-      const unique = info.candidates.filter((c) => c.count === 1);
-      const best = (semantic && semantic.count === 1)
-        ? semantic.locator
-        : unique.length ? `page.locator(${JSON.stringify(unique[0].selector)})` : null;
-      return {
-        best,
-        ...(best ? {} : { warning: 'nothing here resolves to exactly one element — scope it to a container first (page.getByRole("row", {hasText:…}).getByRole(…))' }),
-        ...(semantic ? { semantic } : {}),
-        candidates: info.candidates,
-        element: { tag: info.tag, text: info.text, ariaLabel: info.ariaLabel },
-      };
-    }
-
+    // Read one of the user's tabs WITHOUT claiming it: no debugger attach, so no "being debugged"
+    // banner and nothing taken away from them. This is the right tool for "what does that other tab
+    // say" — claiming a tab to read one number is disproportionate and visible to the user.
     case 'peekTab': {
       const t = await chrome.tabs.get(p.tabId);
       if (t.url && PRIVILEGED_URL.test(t.url)) throw new Error('cannot read a browser-internal page (' + t.url + ')');
@@ -2332,16 +1475,10 @@ async function dispatch(method, p) {
       });
       if (p.agent) giveTab(tab.id, p.agent);
       await attach(tab.id);
-      await markAgentTab(tab.id); // tab_close may only close tabs the agent opened
+      await markAgentTab(tab.id);
       let grouped = null;
       if (p.group && p.agent) {
         grouped = await groupTab(tab.id, p.agent, String(p.group)).then(() => String(p.group), () => null);
-      } else if (p.group) {
-        try {
-          const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).filter(each => each.title === String(p.group) || [...handoffs.values()].some(hand => hand.groupId === each.id && hand.title === String(p.group)));
-          if (existing && existing.length) { await chrome.tabs.group({ tabIds: [tab.id], groupId: existing[0].id }); grouped = String(p.group); }
-          else { const gid = await chrome.tabs.group({ tabIds: [tab.id] }); await chrome.tabGroups.update(gid, { title: String(p.group) }); grouped = String(p.group); }
-        } catch {}
       }
       return { id: tab.id, url: await tabUrl(tab.id, tab), ...(grouped ? { group: grouped } : {}) };
     }
@@ -2366,488 +1503,6 @@ async function dispatch(method, p) {
     case 'handoff': return await setHandoff(p);
     case 'handoffState': return { active: handoffs.has(p.tabId), declined: !!handoffs.get(p.tabId)?.declined, done: !!handoffs.get(p.tabId)?.done, shown: !!handoffs.get(p.tabId)?.shown };
     case 'activateTab': { const t = await chrome.tabs.get(p.tabId); await chrome.windows.update(t.windowId, { focused: true }); await chrome.tabs.update(p.tabId, { active: true }); return { ok: true }; }
-    case 'reload': { await need(p.tabId); await cmd(p.tabId, 'Page.reload', {}); return { ok: true }; }
-    case 'release': { await detach(p.tabId); return { ok: true }; }
-
-    case 'navigate': {
-      await need(p.tabId);
-      const cur = (await chrome.tabs.get(p.tabId)).url;
-      const s = st(p.tabId);
-      // A failed load leaves Chrome's error page committed AT the target URL, so "already there" is
-      // only true when the last load of this URL succeeded. Otherwise a retry must load it again.
-      if (cur === p.url && s.navError?.url !== p.url) return { ok: true, skipped: 'already on url' };
-      const t0 = Date.now();
-      const nav = await cmd(p.tabId, 'Page.navigate', { url: p.url });
-      if (nav?.isDownload) return { ok: true, download: true, note: 'the URL started a download; the page did not change — download_wait for the file' };
-      // Chrome reports a navigation it refused (a top-frame data: URL, a blocked scheme or port) as
-      // an errorText while the tab stays where it was. ERR_ABORTED is also what a navigation the page
-      // itself redirected looks like, so that one only fails when the tab really did not move.
-      if (nav?.errorText && nav.errorText !== 'net::ERR_ABORTED') {
-        // A network or TLS failure commits Chrome's own error page for that URL (it does not stay on
-        // the previous page). Say what the tab shows, so a retry or a read is not misread.
-        s.navError = { url: p.url, error: nav.errorText };
-        throw new Error(`navigation to ${p.url} failed: ${nav.errorText} — the tab now shows Chrome's error page for it, not the site. `
-          + (/CERT|SSL/.test(nav.errorText) ? 'The site\'s certificate is not trusted; do not bypass the warning unless the user says to.' : 'Retry navigate (it reloads), or report the site unreachable.'));
-      }
-      s.navError = null;
-      if (nav?.errorText && !(await replacedNavigation(s, t0, nav.loaderId))) {
-        throw new Error(`navigation to ${p.url} was refused (net::ERR_ABORTED) — the tab is still on ${cur}.`
-          + (/^data:/i.test(p.url) ? ' Chrome does not let a page navigate its top frame to a data: URL; open it with tab_create instead.' : ''));
-      }
-      // A same-document (hash) navigation or a download commits no new document and fires no load.
-      if (p.waitUntil !== 'none' && nav && nav.loaderId) { // settle so the next read isn't racing the load
-        // Woken by Page.loadEventFired instead of polling readyState every 120 ms.
-        await loadAfter(s, t0, 10000);
-      }
-      return { ok: true };
-    }
-
-    case 'readPage': {
-      await need(p.tabId);
-      const s = st(p.tabId);
-      // `ignore` is remembered per tab and applied BEFORE the delta baseline. If it only filtered the
-      // output, the ignored region would still churn the baseline and everything in it would come
-      // back as "added" on the next read — the opposite of the point. Pass ignore:[] to clear.
-      if (Array.isArray(p.ignore)) s.axIgnore = p.ignore.map(String).filter(Boolean);
-      const ignoreSel = s.axIgnore || [];
-      const ignoredBids = new Set();
-      if (ignoreSel.length) {
-        try {
-          const { root } = await cmd(p.tabId, 'DOM.getDocument', { depth: 0 });
-          for (const sel of ignoreSel) {
-            const { nodeIds } = await cmd(p.tabId, 'DOM.querySelectorAll', { nodeId: root.nodeId, selector: sel }).catch(() => ({ nodeIds: [] }));
-            for (const nodeId of nodeIds.slice(0, 50)) {
-              const d = await cmd(p.tabId, 'DOM.describeNode', { nodeId }).catch(() => null);
-              if (d?.node?.backendNodeId != null) ignoredBids.add(d.node.backendNodeId);
-            }
-          }
-        } catch {}
-      }
-      const interactOnly = p.mode === 'interact';
-
-      // Identity is the DOM node (backendDOMNodeId within its frame session), not the position in
-      // the tree. That is what makes both halves of this work: a ref stays valid for as long as its
-      // element lives — so the model can act on an element it saw two reads ago — and "what changed
-      // since the last read" becomes a set operation instead of a guess.
-      const cur = new Map();
-      let anon = 0;
-      const generics = [];   // role-less main-frame nodes with a DOM node, to be promoted by geometry
-      let mainById = null;   // AX nodes of the main frame by id, for ancestor walks
-      outer: for (const sessionId of [undefined, ...s.frames.keys()]) { // main frame + each cross-origin iframe
-        const nodes = await sessionAXNodes(dbgOf(p.tabId, sessionId));
-        if (!nodes) continue;
-        const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-        if (!sessionId) mainById = byId;
-        for (const n of nodes) {
-          if (n.ignored) continue;
-          const role = n.role?.value; if (!role) continue;
-          // A <div onclick> has the AX role "generic" and no accessible name, so the tree alone
-          // would drop it and the element could never be targeted. Park it; the geometry pass
-          // decides whether the page actually treats it as clickable.
-          if (role === 'none' || role === 'generic') {
-            if (n.backendDOMNodeId != null && !sessionId) generics.push(n);
-            continue;
-          }
-          // Chrome's per-line layout boxes. They have no DOM node, so they can never be targeted,
-          // and they restate the StaticText directly above them — on a text-heavy page that is a
-          // third of the tree spent saying everything twice.
-          if (role === 'InlineTextBox') continue;
-          const name = (n.name?.value || '').trim();
-          const interactive = INTERACTIVE.has(role);
-          if (!interactive && !name) continue;
-          // interact mode: controls plus headings for orientation; prose and landmarks are noise here.
-          if (interactOnly && !interactive && role !== 'heading') continue;
-          if (ignoredBids.size) {
-            let up = n, hops = 0, hidden = false;
-            while (up && hops++ < 40) { if (up.backendDOMNodeId != null && ignoredBids.has(up.backendDOMNodeId)) { hidden = true; break; } up = byId.get(up.parentId); }
-            if (hidden) continue;
-          }
-          // A control's label is also published as a StaticText child, so a button arrives as two
-          // entries that mean the same thing — and the model has to pick, with only one of them
-          // clickable. Keep the control.
-          if (role === 'StaticText' && name) {
-            let up = byId.get(n.parentId), hops = 0, dup = false;
-            while (up && hops++ < 4) {
-              if (INTERACTIVE.has(up.role?.value) && (up.name?.value || '').trim() === name) { dup = true; break; }
-              up = byId.get(up.parentId);
-            }
-            if (dup) continue;
-          }
-          const bid = n.backendDOMNodeId;
-          // A node with no DOM backing can never be targeted, so it gets no ref and an identity that
-          // is only good for this read — it shows up as page structure, never as a click target.
-          const key = bid != null ? (sessionId || '-') + ':' + bid : 'anon:' + (++anon);
-          if (cur.has(key)) continue;
-          const val = n.value?.value;
-          cur.set(key, {
-            role, name: cleanName(name).slice(0, 160),
-            ...(val != null ? { value: String(val).slice(0, 80) } : {}),
-            ...(sessionId ? { frame: true } : {}),
-            __bid: bid, __sid: sessionId, __fid: n.__frameId,
-          });
-          if (cur.size >= 500) break outer;
-        }
-      }
-
-      // Enrich the main frame with geometry + attributes. Best-effort: if the snapshot fails we
-      // still return a perfectly usable tree, just without the covered/format annotations.
-      const prev = s.ax; // Map(key -> {ref, role, name, value, frame}) from the previous read
-      const geo = await domSnapshotIndex(p.tabId);
-      let coveredCount = 0, listenerHits = 0;
-      if (geo) {
-        const buried = occludedNodes(geo);
-        for (const e of cur.values()) {
-          if (e.__bid == null) continue;
-          const g = geo.nodes.get(e.__bid);
-          if (!g) continue;
-          const type = (g.attrs.type || '').toLowerCase();
-          // A password's value must never reach the transcript, whatever the AX tree offers.
-          if (type === 'password') delete e.value;
-          if (DATE_FORMATS[type] && !e.value) e.format = DATE_FORMATS[type];
-          // Only worth saying about something you would actually try to click. A landmark or a
-          // container being overlapped is normal page layout, not a problem to report.
-          if (INTERACTIVE.has(e.role) && buried.has(e.__bid)) { e.covered = true; coveredCount++; }
-        }
-        // Promote role-less elements the page makes clickable: cursor:pointer, or an onclick /
-        // tabindex attribute. cursor inherits, so a span inside a link qualifies too — the ancestor
-        // walk keeps those out, and an element inside something already promoted is skipped so a
-        // clickable card does not bring every child along with it. Capped: on a page where
-        // everything is a pointer target this would otherwise undo the pruning win entirely.
-        // Listener harvest is the expensive perception step, so it runs on full reads only — the
-        // first read of a page is always full — and is cached until the next navigation.
-        if (!prev || p.full || !s.listenerBids) s.listenerBids = await harvestListenerBids(p.tabId, generics.map((n) => n.backendDOMNodeId));
-        const listenerBids = s.listenerBids || new Set();
-        listenerHits = listenerBids.size;
-        let promoted = 0;
-        const promotedIds = new Set();
-        const labelOf = (n) => {
-          const out = []; const q = [...(n.childIds || [])]; let seen = 0;
-          while (q.length && seen++ < 16 && out.join(' ').length < 80) {
-            const c = mainById.get(q.shift()); if (!c) continue;
-            const r = c.role?.value;
-            if (r === 'StaticText') { const t = (c.name?.value || '').trim(); if (t) out.push(t); }
-            else if (r !== 'InlineTextBox') q.push(...(c.childIds || []));
-          }
-          return cleanName(out.join(' ')).slice(0, 80);
-        };
-        for (const n of generics) {
-          if (promoted >= 80) break;
-          const g = geo.nodes.get(n.backendDOMNodeId); if (!g) continue;
-          const clickable = g.cursor === 'pointer' || 'onclick' in g.attrs || ('tabindex' in g.attrs && g.attrs.tabindex !== '-1') || listenerBids.has(n.backendDOMNodeId);
-          if (!clickable) continue;
-          if (ignoredBids.size) { let a = n, h = 0, hid = false; while (a && h++ < 40) { if (a.backendDOMNodeId != null && ignoredBids.has(a.backendDOMNodeId)) { hid = true; break; } a = mainById.get(a.parentId); } if (hid) continue; }
-          let up = mainById.get(n.parentId), hops = 0, inside = false;
-          while (up && hops++ < 8) {
-            if (INTERACTIVE.has(up.role?.value) || promotedIds.has(up.nodeId)) { inside = true; break; }
-            up = mainById.get(up.parentId);
-          }
-          if (inside) continue;
-          const label = (g.attrs['aria-label'] || g.attrs.title || '').trim() || labelOf(n);
-          if (!label) continue; // nothing to name it by, and a nameless target is not usable
-          const key = '-:' + n.backendDOMNodeId;
-          if (cur.has(key)) continue;
-          promotedIds.add(n.nodeId);
-          promoted++;
-          const e = { role: 'clickable', name: label, __bid: n.backendDOMNodeId, __sid: undefined };
-          if (buried.has(e.__bid)) { e.covered = true; coveredCount++; }
-          cur.set(key, e);
-        }
-      }
-
-      // Retire refs whose element is gone, so a stale ref errors instead of silently re-aliasing
-      // onto whatever node inherited its id.
-      if (prev) for (const [k, e] of prev) if (!cur.has(k) && e.ref) s.refs.delete(e.ref);
-
-      const next = new Map();
-      const added = [], changed = [];
-      let unchanged = 0;
-      for (const [k, e] of cur) {
-        const was = prev && prev.get(k);
-        let ref = was && was.ref;
-        if (e.__bid != null) {
-          if (!ref) ref = 'e' + (++s.seq);
-          s.refs.set(ref, { backendNodeId: e.__bid, sessionId: e.__sid, ...(e.__fid ? { frameId: e.__fid } : {}) });
-        } else ref = null;
-        const shown = { ref, role: e.role, name: e.name, ...(e.value != null ? { value: e.value } : {}), ...(e.format ? { format: e.format } : {}), ...(e.covered ? { covered: true } : {}), ...(e.frame ? { frame: true } : {}) };
-        next.set(k, shown);
-        if (!was) added.push(shown);
-        else if (was.name !== e.name || was.value !== e.value || was.role !== e.role) {
-          changed.push({ ...shown, was: { ...(was.name !== e.name ? { name: was.name } : {}), ...(was.value !== e.value ? { value: was.value } : {}), ...(was.role !== e.role ? { role: was.role } : {}) } });
-        } else unchanged++;
-      }
-      const removed = [];
-      if (prev) for (const [k, e] of prev) if (!cur.has(k)) removed.push({ role: e.role, name: e.name });
-      s.ax = next;
-
-      const url = (await chrome.tabs.get(p.tabId)).url;
-      const frames = { ...(s.frames.size ? { frames: s.frames.size } : {}), ...(ignoreSel.length ? { ignoring: ignoreSel } : {}), ...(interactOnly ? { mode: 'interact' } : {}) };
-      // An overlay is the single most common reason a click does nothing, and the a11y tree gives no
-      // hint of it. Say it once, as a count, rather than flipping a flag on every buried element.
-      // The explanation once per change in the count; after that the bare count is enough.
-      const overlay = coveredCount ? { covered: coveredCount, ...(s.coveredSaid !== coveredCount ? { hint: coveredCount + ' element(s) are painted over by an overlay (modal, dropdown, cookie banner) and cannot be clicked until it is dismissed. They are marked covered:true.' } : {}) } : {};
-      s.coveredSaid = coveredCount;
-      // A page with almost nothing on it is usually mid-load, not genuinely empty — worth saying,
-      // because the alternative is the model concluding the content does not exist.
-      const thin = next.size < 10 ? { note2: 'Very few elements — the page is probably still loading or rendering. wait_for a known element before concluding anything is missing.' } : {};
-      // Full tree on the first read of a tab, or on demand. Otherwise only the delta — in an
-      // act-then-look loop almost every element is unchanged, and re-sending the whole tree each
-      // time is the single biggest source of wasted tokens in a browser session.
-      if (!prev || p.full) {
-        return { url, count: next.size, elements: [...next.values()], ...(listenerHits ? { listenerHits } : {}), ...overlay, ...thin, ...frames };
-      }
-      if (!added.length && !changed.length && !removed.length) {
-        return { url, diff: true, unchanged: true, total: next.size, ...overlay, ...thin, note: 'No accessibility change since the last read_page. Refs from the previous read are still valid. Do not repeat this call without acting first — if you expected a change, the action did not land: look for an overlay/disabled control (screenshot:true), or the page may still be loading (wait_for).', ...frames };
-      }
-      return {
-        url, diff: true, total: next.size, unchanged, ...overlay, ...thin,
-        ...(added.length ? { added } : {}), ...(changed.length ? { changed } : {}), ...(removed.length ? { removed } : {}),
-        note: 'Delta since the last read_page; unchanged elements are omitted and their refs remain valid. Pass full:true for the whole tree.',
-        ...frames,
-      };
-    }
-
-    case 'readText': {
-      await need(p.tabId);
-      const [main, ...frames] = await pageTexts(p.tabId);
-      return { text: [main ?? '', ...frames.map((t) => '\n— frame —\n' + t)].join('') };
-    }
-
-    case 'domQuery': {
-      await need(p.tabId);
-      const s = st(p.tabId);
-      const limit = Math.min(p.limit || 30, 100);
-      const { root } = await cmd(p.tabId, 'DOM.getDocument', { depth: 0 });
-      const { nodeIds } = await cmd(p.tabId, 'DOM.querySelectorAll', { nodeId: root.nodeId, selector: p.selector });
-      const matches = [];
-      for (const nodeId of nodeIds.slice(0, limit)) {
-        let desc; try { desc = (await cmd(p.tabId, 'DOM.describeNode', { nodeId })).node; } catch { continue; }
-        const backendNodeId = desc.backendNodeId;
-        const ref = 'q' + (++s.seq); s.refs.set(ref, { backendNodeId, sessionId: undefined });
-        const attrs = {}; const a = desc.attributes || [];
-        for (let i = 0; i < a.length; i += 2) attrs[a[i]] = a[i + 1];
-        matches.push({ ref, tag: (desc.nodeName || '').toLowerCase(), href: attrs.href, id: attrs.id, class: attrs.class });
-      }
-      return { count: nodeIds.length, returned: matches.length, matches };
-    }
-
-    case 'find': {
-      await need(p.tabId);
-      const scored = await findCandidates(p.tabId, p.query);
-      return { candidates: scored.slice(0, 10).map(({ score, full, ...c }) => c) };
-    }
-
-    case 'click': {
-      await need(p.tabId);
-      let x, y, node = null, intended = null;
-      if (p.ref != null) {
-        node = refNode(p.tabId, p.ref);
-        const c = await absCenter(p.tabId, node.backendNodeId, node.sessionId);
-        x = c.x; y = c.y;
-        intended = await describeNode(p.tabId, node.backendNodeId, node.sessionId, node.frameId);
-        // A disabled control ignores the click; saying ok here is how a stuck form looks like progress.
-        if (intended?.disabled) throw new Error(`the ref's <${intended.tag}>${intended.label ? ` "${intended.label}"` : ''} is disabled, so a click does nothing — complete whatever enables it first (validate {ref, enabled:true} or wait_for), or check you have the right element`);
-      } else {
-        const pt = await pointOf(p.tabId, p);
-        if (!pt) throw new Error('click needs a ref or {x,y}');
-        x = pt.x; y = pt.y;
-      }
-      const geo = await pageGeometry(p.tabId);
-      if (x < 0 || y < 0 || x > geo.viewport.width || y > geo.viewport.height) {
-        throw new Error(`point (${Math.round(x)},${Math.round(y)}) is outside the ${geo.viewport.width}x${geo.viewport.height} viewport`
-          + ' — scroll it into view, or pass space:"image"/"page" if the coordinate came from a screenshot');
-      }
-      // What is really under the cursor BEFORE we press. This is the receipt: a click swallowed by
-      // an overlay/cookie banner says so instead of reporting a bare ok.
-      const [before, covered] = await Promise.all([
-        hitTest(p.tabId, x, y),
-        node ? checkCovered(p.tabId, node.backendNodeId, node.sessionId, x, y, node.frameId) : Promise.resolve(null),
-      ]);
-      const button = p.button === 'right' ? 'right' : p.button === 'middle' ? 'middle' : 'left';
-      const clickT0 = Date.now();
-      const dialog = await humanClick(p.tabId, x, y, { button, double: !!p.double });
-      const nav = dialog ? null : await settleNavigation(p.tabId, clickT0);
-      // Lead with what took the click: the button, not the <svg><path> or <i> icon under the cursor.
-      // The innermost element follows as `via` when it differs, which is where an overlay shows up.
-      const leaf = before?.hit || null, target = before?.clickable || leaf;
-      const brief = (d) => d && { tag: d.tag, ...(d.role ? { role: d.role } : {}), ...(d.label ? { label: d.label } : {}), ...(d.href ? { href: d.href } : {}), ...(d.disabled ? { disabled: true } : {}), selector: d.selector, ...(d.selectorMatches > 1 ? { selectorMatches: d.selectorMatches } : {}) };
-      const out = { ok: true, point: { x: Math.round(x), y: Math.round(y) }, landedOn: brief(target), ...(before?.clickable ? { via: { tag: leaf.tag, ...(leaf.label && leaf.label !== target.label ? { label: leaf.label } : {}) } } : {}) };
-      if (dialog) out.openedDialog = { ...dialog, next: 'the page is frozen until you answer it: dialog_handle {accept:true|false, promptText?}' };
-      if (intended?.ariaDisabled) out.note = `the ref's <${intended.tag}> is aria-disabled: it took the click, but the page marks it unavailable — check what it did (read_page / validate)`;
-      if (nav === 'committed') out.navigated = true;
-      else if (nav === 'pending') out.navigating = true; // started, still loading: status.url may be the old page
-      if (covered?.covered) {
-        const by = covered.by;
-        out.intercepted = `click at (${Math.round(x)},${Math.round(y)}) was over `
-          + (by ? `<${by.tag}>${by.label ? ` "${by.label}"` : ''}` : 'nothing hit-testable')
-          + `, not the ref's <${intended?.tag || '?'}>${intended?.label ? ` "${intended.label}"` : ''}`
-          + ' — something is covering the target (modal, cookie banner, sticky header). Clear it and retry.';
-      }
-      return out;
-    }
-
-    case 'probePoint': {
-      // Point-to-element: hand back what is really at a coordinate, with a ref you can click and a
-      // selector you can reuse — so a coordinate guess converts into a reliable semantic target
-      // instead of a blind retry.
-      await need(p.tabId);
-      const pt = await pointOf(p.tabId, p);
-      if (!pt) throw new Error('probe_point needs {x,y}');
-      const geo = await pageGeometry(p.tabId);
-      const outside = pt.x < 0 || pt.y < 0 || pt.x > geo.viewport.width || pt.y > geo.viewport.height;
-      const info = outside ? null : await hitTest(p.tabId, pt.x, pt.y);
-      const out = {
-        requested: { x: p.x, y: p.y, space: p.space || 'viewport' },
-        viewportPoint: { x: Math.round(pt.x), y: Math.round(pt.y) },
-        viewport: geo.viewport, scroll: geo.scroll,
-        ...(outside ? { outsideViewport: true } : {}),
-        ...(info || {}),
-      };
-      // Register a ref for the element actually there, so the next call can target it properly.
-      if (info?.hit) {
-        try {
-          const { backendNodeId } = await cmd(p.tabId, 'DOM.getNodeForLocation', { x: Math.round(pt.x), y: Math.round(pt.y), includeUserAgentShadowDOM: false });
-          if (backendNodeId != null) { const s = st(p.tabId); const ref = 'p' + (++s.seq); s.refs.set(ref, { backendNodeId, sessionId: undefined }); out.ref = ref; }
-        } catch {}
-      }
-      if (p.annotate) { // picture of exactly where that point is, so a miss is visible not inferred
-        const shot = await captureShot(p.tabId, { point: pt, marks: !!p.marks });
-        return { __image: shot.image, mimeType: 'image/png', __meta: { ...out, screenshot: shot.shot, ...(shot.marks ? { marks: shot.marks } : {}) } };
-      }
-      return out;
-    }
-
-    case 'fill': {
-      await need(p.tabId);
-      const { backendNodeId, sessionId, frameId } = await editableTarget(p.tabId, refNode(p.tabId, p.ref));
-      const dbg = dbgOf(p.tabId, sessionId);
-      const objectId = await objectFor(dbg, backendNodeId, frameId);
-      // Read the value back in the same call. A phone/date/currency/card field with an input mask
-      // silently rewrites what you set, and a maxlength quietly truncates it — so "fill succeeded"
-      // is not the same as "the field holds what you asked for". Reporting the difference here is
-      // what turns a wrong value discovered three steps later into one you see immediately.
-      const want = String(p.value ?? '');
-      const { got, secret, type, viaSetter } = await fillField(p.tabId, dbg, objectId, backendNodeId, sessionId, want);
-      // A date/time input silently rejects anything not in its wire format, leaving the field empty
-      // while the page still displays a locale mask like mm/dd/yyyy. Without this the model sets a
-      // perfectly reasonable-looking value, sees no error, and moves on with an empty field.
-      if (DATE_FORMATS[type] && got === '' && want !== '') {
-        throw new Error(`this is an <input type="${type}"> — it only accepts ${DATE_FORMATS[type]}, and rejected ${JSON.stringify(want)}, leaving the field empty. The mm/dd/yyyy you see is just how Chrome displays it. Re-fill using ${DATE_FORMATS[type]}.`);
-      }
-      // viaSetter: keystrokes could not reach the field, so the value was set directly. Frameworks
-      // that listen for key events may not have seen the edit; say so instead of a bare ok.
-      const how = viaSetter ? { viaSetter: true, note: 'set directly, not typed — the field could not take keyboard focus' } : {};
-      if (got === want || got === undefined) return { ok: true, ...how };
-      // Never echo a password back, even to report a mismatch.
-      if (secret) return { ok: true, mismatch: 'the field did not keep the value exactly (length ' + String(got).length + ' vs ' + want.length + ')' };
-      return { ok: true, mismatch: 'the field now holds ' + JSON.stringify(String(got).slice(0, 120)) + ', not what you set — an input mask or maxlength rewrote it. Reconcile before continuing.', value: got };
-    }
-    // Put the caret somewhere specific inside existing text, instead of the only two positions a
-    // click gives you (wherever you happened to hit) or fill gives you (everything replaced).
-    // This is what makes "change just this word" a single action rather than clear-and-retype.
-    case 'selectText': {
-      await need(p.tabId);
-      const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
-      const dbg = dbgOf(p.tabId, sessionId);
-      const objectId = await objectFor(dbg, backendNodeId, frameId);
-      const r = await cmd(dbg, 'Runtime.callFunctionOn', {
-        objectId, returnByValue: true,
-        functionDeclaration: `function(text, prefix, suffix, how){
-          // A StaticText ref from read_page resolves to a TEXT NODE, not an element. A TreeWalker
-          // rooted at a text node yields nothing, so climb to the containing element first.
-          const host = this.nodeType === 3 ? this.parentElement : this;
-          if (!host) return { ok: false, reason: 'this ref no longer has a containing element' };
-          host.focus && host.focus();
-          const editable = host.value !== undefined && (host.tagName === 'INPUT' || host.tagName === 'TEXTAREA');
-          const hay = editable ? String(host.value) : (host.innerText || host.textContent || '');
-          // prefix/suffix disambiguate which occurrence is meant when the text repeats.
-          const needle = (prefix || '') + text + (suffix || '');
-          const at = hay.indexOf(needle);
-          if (at < 0) return { ok: false, reason: 'text not found in this element', length: hay.length, sample: hay.slice(0, 200) };
-          if (hay.indexOf(needle, at + 1) >= 0) return { ok: false, reason: 'ambiguous — that text appears more than once; add prefix/suffix to pin the occurrence' };
-          const s = at + (prefix || '').length, e = s + text.length;
-          const from = how === 'after' ? e : s;
-          const to = how === 'before' ? s : how === 'after' ? e : e;
-          if (editable) { host.setSelectionRange(from, to); return { ok: true, start: from, end: to }; }
-          // contenteditable / static text: walk text nodes to convert the string offset into a Range.
-          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-          let seen = 0, a = null, b = null, n;
-          while ((n = walker.nextNode())) {
-            const len = n.nodeValue.length;
-            if (!a && seen + len >= from) a = [n, from - seen];
-            if (!b && seen + len >= to) { b = [n, to - seen]; break; }
-            seen += len;
-          }
-          if (!a || !b) return { ok: false, reason: 'could not map the offset onto the rendered text nodes' };
-          const range = document.createRange();
-          range.setStart(a[0], a[1]); range.setEnd(b[0], b[1]);
-          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
-          return { ok: true, start: from, end: to };
-        }`,
-        arguments: [{ value: String(p.text ?? '') }, { value: String(p.prefix ?? '') }, { value: String(p.suffix ?? '') }, { value: String(p.selectionType || 'select') }],
-      });
-      const out = r.result?.value || {};
-      if (!out.ok) throw new Error('select_text: ' + (out.reason || 'failed') + (out.sample ? ' — element text starts: ' + JSON.stringify(out.sample) : ''));
-      return out;
-    }
-    case 'typeText': { // real per-char keystrokes so search-as-you-type / key-filtered / per-key OTP widgets fire
-      await need(p.tabId);
-      await typeHuman(p.tabId, String(p.text ?? ''));
-      return { ok: true };
-    }
-    case 'pressKey': {
-      await need(p.tabId);
-      // support modifier chords like "Meta+A", "Ctrl+Shift+K"
-      const parts = String(p.key).split('+');
-      const base = parts.pop();
-      let modifiers = 0;
-      for (const m of parts) { const ml = m.toLowerCase(); if (ml === 'alt') modifiers |= 1; else if (ml === 'ctrl' || ml === 'control') modifiers |= 2; else if (ml === 'meta' || ml === 'cmd' || ml === 'command') modifiers |= 4; else if (ml === 'shift') modifiers |= 8; }
-      const k = KEYS[base] || (base.length === 1
-        ? { key: base, code: 'Key' + base.toUpperCase(), windowsVirtualKeyCode: base.toUpperCase().charCodeAt(0) }
-        : { key: base, code: base, windowsVirtualKeyCode: 0 });
-      // A printable key with no Alt/Ctrl/Meta must carry `text`, or CDP fires the event without
-      // inserting the character (a chord like Ctrl+A intentionally omits text — it's a shortcut).
-      const printable = base.length === 1 && !(modifiers & (1 | 2 | 4));
-      const textField = printable ? { text: base } : {};
-      const keyT0 = Date.now();
-      await cmd(p.tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', modifiers, ...k, ...textField });
-      await cmd(p.tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', modifiers, ...k });
-      const nav = base === 'Enter' ? await settleNavigation(p.tabId, keyT0) : null;
-      return { ok: true, ...(nav === 'committed' ? { navigated: true } : nav === 'pending' ? { navigating: true } : {}) };
-    }
-    case 'scroll': {
-      await need(p.tabId);
-      if (p.ref != null) { const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref); await cmd(dbgOf(p.tabId, sessionId), 'DOM.scrollIntoViewIfNeeded', { backendNodeId }); return { ok: true }; }
-      const pt = (await pointOf(p.tabId, p)) || { x: 100, y: 100 };
-      await cmd(p.tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: pt.x, y: pt.y, deltaX: p.dx || 0, deltaY: p.dy || 300 });
-      return { ok: true };
-    }
-    case 'selectOption': {
-      await need(p.tabId);
-      const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
-      const dbg = dbgOf(p.tabId, sessionId);
-      const objectId = await objectFor(dbg, backendNodeId, frameId);
-      const r = await cmd(dbg, 'Runtime.callFunctionOn', {
-        objectId,
-        // match by option value OR visible label/text (doctrine advertises both)
-        functionDeclaration: 'function(v){const o=[...(this.options||[])];const m=o.find(x=>x.value===v)||o.find(x=>(x.label||x.text||x.textContent||"").trim()===v);this.value=m?m.value:v;this.dispatchEvent(new Event("input",{bubbles:true}));this.dispatchEvent(new Event("change",{bubbles:true}));return !!m;}',
-        arguments: [{ value: String(p.value ?? '') }],
-        returnByValue: true,
-      });
-      return { ok: true, matched: !!r?.result?.value };
-    }
-    case 'drag': {
-      await need(p.tabId);
-      const from = p.fromRef != null ? await refPoint(p.tabId, p.fromRef) : await toViewport(p.tabId, p.fromX, p.fromY, p.space);
-      const to = p.toRef != null ? await refPoint(p.tabId, p.toRef) : await toViewport(p.tabId, p.toX, p.toY, p.space);
-      await moveTo(p.tabId, from.x, from.y);
-      await pause(rnd(60, 140));
-      await cmd(p.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1, buttons: 1 });
-      await pause(rnd(80, 160));
-      await moveTo(p.tabId, to.x, to.y, { buttons: 1 });
-      await pause(rnd(60, 140));
-      await cmd(p.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
-      return { ok: true };
-    }
 
     case 'screenshot': {
       await need(p.tabId);
@@ -2863,119 +1518,21 @@ async function dispatch(method, p) {
       };
     }
 
-    case 'findText': {
-      await need(p.tabId);
-      const q = String(p.query ?? '');
-      if (!q) throw new Error('find_text needs a non-empty query');
-      const max = Math.min(p.limit || 20, 50);
-      let re = null;
-      if (p.regex) { try { re = new RegExp(q, 'gi'); } catch (e) { throw new Error('find_text: invalid regex — ' + e.message); } }
-      const texts = await pageTexts(p.tabId);
-      const out = []; let count = 0, inFrames = 0;
-      texts.forEach((t, part) => {
-        const push = (i, len) => { if (out.length < max) { const st0 = Math.max(0, i - 40); out.push(t.slice(st0, i + len + 40).replace(/\s+/g, ' ').trim()); } };
-        const before = count;
-        if (re) { re.lastIndex = 0; let m; while ((m = re.exec(t)) && count < 10000) { count++; push(m.index, m[0].length); if (m.index === re.lastIndex) re.lastIndex++; } }
-        else { const hay = t.toLowerCase(), n = q.toLowerCase(); let i = 0; while ((i = hay.indexOf(n, i)) >= 0 && count < 10000) { count++; push(i, n.length); i += n.length; } }
-        if (part > 0) inFrames += count - before;
-      });
-      return { query: q, count, ...(inFrames ? { inFrames } : {}), matches: out };
-    }
-
-    // "Did it land?" as one cheap, deterministic call. Every check runs and reports its evidence, so
-    // a failed assertion says what the page actually shows rather than just "no". No model is
-    // consulted here on purpose: the outer model reads the evidence, and a nested classifier would
-    // add cost and a second opinion without adding facts.
-    case 'validate': {
-      await need(p.tabId);
-      const checks = [];
-      const t = await chrome.tabs.get(p.tabId);
-      const url = t.url || '';
-      if (p.urlIncludes != null) checks.push({ check: 'urlIncludes', want: p.urlIncludes, ok: url.includes(String(p.urlIncludes)), got: url });
-      if (p.urlMatches != null) { let ok = false; try { ok = new RegExp(String(p.urlMatches)).test(url); } catch { checks.push({ check: 'urlMatches', want: p.urlMatches, ok: false, got: 'invalid regex' }); }
-        if (!checks.some((c) => c.check === 'urlMatches')) checks.push({ check: 'urlMatches', want: p.urlMatches, ok, got: url }); }
-      if (p.titleIncludes != null) checks.push({ check: 'titleIncludes', want: p.titleIncludes, ok: String(t.title || '').includes(String(p.titleIncludes)), got: t.title });
-      let texts = null;
-      const textCount = async (q) => {
-        if (!texts) texts = (await pageTexts(p.tabId)).map((t) => t.toLowerCase());
-        const n = String(q).toLowerCase(); let c = 0;
-        for (const t of texts) { let i = 0; while (n && (i = t.indexOf(n, i)) >= 0 && c < 1000) { c++; i += n.length; } }
-        return c;
-      };
-      for (const q of [].concat(p.text ?? [])) { const c = await textCount(q); checks.push({ check: 'text', want: q, ok: c > 0, got: c + ' occurrence(s)' }); }
-      for (const q of [].concat(p.textAbsent ?? [])) { const c = await textCount(q); checks.push({ check: 'textAbsent', want: q, ok: c === 0, got: c + ' occurrence(s)' }); }
-      if (p.ref) {
-        const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
-        const dbg = dbgOf(p.tabId, sessionId);
-        const objectId = await objectFor(dbg, backendNodeId, frameId);
-        const r = await cmd(dbg, 'Runtime.callFunctionOn', { objectId, returnByValue: true, functionDeclaration: `function(){
-          const el = this.nodeType === 3 ? this.parentElement : this; if (!el) return null;
-          const cs = getComputedStyle(el), b = el.getBoundingClientRect();
-          const visible = cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0 && b.width > 0 && b.height > 0;
-          const checked = typeof el.checked === 'boolean' ? el.checked : el.getAttribute('aria-checked') === 'true';
-          const enabled = !(el.disabled || el.getAttribute('aria-disabled') === 'true');
-          return { visible, checked, enabled, value: el.isContentEditable && !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? (function(){ ${EDITOR_TEXT_BODY} }).call(el) : 'value' in el ? String(el.value) : null, text: (el.innerText || el.textContent || '').replace(/\\s+/g,' ').trim().slice(0, 300), secret: el.type === 'password' };
-        }` });
-        const e = r.result?.value;
-        if (!e) checks.push({ check: 'element', ok: false, got: 'ref no longer resolves to an element' });
-        else {
-          if (p.visible != null) checks.push({ check: 'visible', want: p.visible, ok: e.visible === !!p.visible, got: e.visible });
-          if (p.enabled != null) checks.push({ check: 'enabled', want: p.enabled, ok: e.enabled === !!p.enabled, got: e.enabled });
-          if (p.checked != null) checks.push({ check: 'checked', want: p.checked, ok: e.checked === !!p.checked, got: e.checked });
-          if (p.value != null) checks.push({ check: 'value', want: e.secret ? '(secret)' : p.value, ok: e.value === String(p.value), got: e.secret ? '(secret, length ' + String(e.value ?? '').length + ')' : e.value });
-          if (p.textContains != null) checks.push({ check: 'textContains', want: p.textContains, ok: e.text.toLowerCase().includes(String(p.textContains).toLowerCase()), got: e.text.slice(0, 120) });
-        }
-      }
-      if (!checks.length) throw new Error('validate: nothing to check — pass urlIncludes/urlMatches/titleIncludes/text/textAbsent, or a ref/selector with visible/enabled/checked/value/textContains');
-      const failed = checks.filter((c) => !c.ok);
-      return { ok: failed.length === 0, passed: checks.length - failed.length, ...(failed.length ? { failed } : {}), checks };
-    }
-
-    case 'hover': {
-      await need(p.tabId);
-      const c = p.ref != null ? await refPoint(p.tabId, p.ref) : await pointOf(p.tabId, p);
-      if (!c) throw new Error('hover needs a ref or {x,y}');
-      await moveTo(p.tabId, c.x, c.y);
-      return { ok: true };
-    }
-
     case 'readConsole': {
       // The page's own console.* calls need the Runtime domain, which pages can detect.
       // So it is switched on here, for this tab, only once someone
       // actually asks — network/intervention errors from the Log domain are captured regardless.
       await need(p.tabId);
       const s = st(p.tabId);
-      let note;
       if (!s.consoleOn) {
         s.consoleOn = true;
         await rawCmd({ tabId: p.tabId }, 'Runtime.enable').catch(() => {});
         for (const sid of s.frames.keys()) await rawCmd({ tabId: p.tabId, sessionId: sid }, 'Runtime.enable').catch(() => {});
-        note = 'console capture is now on for this tab (page console.* calls are recorded from here on, plus any Chrome still held from earlier). Turning it on is detectable by anti-bot scripts — call read_console with stop:true when done.';
       }
-      if (p.stop) {
-        s.consoleOn = false;
-        await rawCmd({ tabId: p.tabId }, 'Runtime.disable').catch(() => {});
-        for (const sid of s.frames.keys()) await rawCmd({ tabId: p.tabId, sessionId: sid }, 'Runtime.disable').catch(() => {});
-        note = 'console capture is off for this tab again.';
-      }
-      // Third-party noise (an analytics beacon failing 50 times) drowns the errors that matter.
-      // firstPartyOnly keeps messages whose source URL is on the page's own site, plus the ones that
-      // carry no URL (the page's own console calls and thrown errors).
-      let list = s.console;
-      let dropped = 0;
-      if (p.firstPartyOnly || p.level) {
-        let site = null;
-        try { site = siteOf(new URL((await chrome.tabs.get(p.tabId)).url).hostname); } catch {}
-        list = list.filter((m) => {
-          if (p.level && m.level !== p.level && !(p.level === 'warning' && m.level === 'warn')) return false;
-          if (p.firstPartyOnly && m.url && site) { let h = ''; try { h = new URL(m.url).hostname; } catch {} if (h && siteOf(h) !== site) { dropped++; return false; } }
-          return true;
-        });
-      }
-      const out = list.slice(-(p.limit || 50)); if (p.clear) s.console = [];
-      return { messages: out, ...(dropped ? { thirdPartyHidden: dropped } : {}), ...(note ? { note } : {}) };
+      const out = s.console.slice(-(p.limit || 50)); if (p.clear) s.console = [];
+      return { messages: out };
     }
-    case 'readNetwork': { const s = st(p.tabId); const out = [...s.network.values()].slice(-(p.limit || 50)); if (p.clear) s.network.clear(); return { requests: out }; }
+    case 'readNetwork': { const s = st(p.tabId); const out = [...s.network.values()].slice(-(p.limit || 50)); return { requests: out }; }
 
     case 'getNetworkBody': {
       await need(p.tabId);
@@ -2995,14 +1552,6 @@ async function dispatch(method, p) {
     }
     case 'getDialog': { return { dialog: state.get(p.tabId)?.dialog || null }; }
 
-    case 'setFiles': {
-      await need(p.tabId);
-      const { backendNodeId, sessionId, frameId } = refNode(p.tabId, p.ref);
-      const files = Array.isArray(p.paths) ? p.paths : [p.paths];
-      await cmd(dbgOf(p.tabId, sessionId), 'DOM.setFileInputFiles', { files, backendNodeId });
-      return { ok: true, files };
-    }
-
     case 'closeAgentTab': {
       if (!(await isAgentTab(p.tabId))) throw new Error('refusing to close a tab the agent did not open, or that a page opened outside an agent action — use tab_release to hand it back');
       await detach(p.tabId).catch(() => {});
@@ -3011,31 +1560,12 @@ async function dispatch(method, p) {
       return { ok: true, closed: p.tabId };
     }
 
-    case 'goBack': { await need(p.tabId); await cmd(p.tabId, 'Runtime.evaluate', { expression: 'history.back()' }); return { ok: true }; }
-    case 'goForward': { await need(p.tabId); await cmd(p.tabId, 'Runtime.evaluate', { expression: 'history.forward()' }); return { ok: true }; }
-
     case 'waitFor': {
       await need(p.tabId);
       const deadline = Date.now() + Math.min(p.timeoutMs || 10000, 25000); // under the 30s host timeout
       const s = st(p.tabId);
-      const ev = (expr) => cmd(p.tabId, 'Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }).then((r) => r.result?.value).catch(() => undefined);
-      // A DOM condition is checked inside the page and re-checked on each mutation, so it returns
-      // the moment it becomes true. The in-page wait is capped well under the call budget and the
-      // loop survives navigations (a new document just means a new world on the next round).
-      const domWait = (cond, ms) => ev(`new Promise((res)=>{const ok=()=>{try{return ${cond}}catch{return false}};if(ok())return res(true);
-        let done=false;const fin=(v)=>{if(done)return;done=true;try{mo.disconnect()}catch{}clearTimeout(t);res(v)};
-        const mo=new MutationObserver(()=>{if(ok())fin(true)});try{mo.observe(document,{subtree:true,childList:true,characterData:true,attributes:true})}catch{}
-        const t=setTimeout(()=>fin(ok()),${Math.max(50, Math.min(ms, 5000))});})`);
-      const cond = p.selector ? `!!document.querySelector(${JSON.stringify(p.selector)})`
-        : p.textGone != null ? `!(document.body?.innerText||'').includes(${JSON.stringify(p.textGone)})`
-        : p.text != null ? `(document.body?.innerText||'').includes(${JSON.stringify(p.text)})` : null;
-      const matched = p.selector ? 'selector' : p.textGone != null ? 'textGone' : 'text';
       while (Date.now() < deadline) {
-        const left = deadline - Date.now();
-        if (cond) { if (await domWait(cond, left)) return { ok: true, matched }; if (Date.now() < deadline) await new Promise((res) => setTimeout(res, 50)); continue; }
-        if (p.urlIncludes != null) { const t = await chrome.tabs.get(p.tabId); if ((t.url || '').includes(p.urlIncludes)) return { ok: true, matched: 'url', url: t.url }; }
-        else if (p.state === 'networkidle') { if (s.lastRequestTs && Date.now() - s.lastRequestTs > 500) return { ok: true, matched: 'networkidle' }; }
-        else { if ((await ev('document.readyState')) === 'complete') return { ok: true, matched: 'load' }; await loadAfter(s, Date.now() - 1, Math.min(left, 1000)); continue; }
+        if (s.lastRequestTs && Date.now() - s.lastRequestTs > 500) return { ok: true, matched: 'networkidle' };
         await new Promise((res) => setTimeout(res, 120));
       }
       return { ok: false, timedOut: true };
@@ -3084,18 +1614,10 @@ async function dispatch(method, p) {
       });
     }
 
-    case 'challengeWait': {
-      // Optional pre-check without waiting, so a caller can ask "is there one?" cheaply.
-      if (p.check) return { challenge: await detectChallenge(p.tabId) };
-      return await waitOutChallenge(p.tabId, { timeoutMs: p.timeoutMs || 120000, notify: p.notify !== false });
-    }
-
-    // Human-shaped input for the host-side `page` API (run tool), so scripted clicks and typing get
-    // the same pointer paths, dwell and key rhythm as the atomic tools, sharing one pointer per tab.
     case 'humanInput': {
       await need(p.tabId);
       const k = p.kind;
-      if (k === 'move') { await moveTo(p.tabId, p.x, p.y, p.buttons ? { buttons: p.buttons } : {}); return { ok: true }; }
+      if (k === 'move') { await moveTo(p.tabId, p.x, p.y); return { ok: true }; }
       if (k === 'click') {
         const t0 = Date.now();
         const dialog = await humanClick(p.tabId, p.x, p.y, { button: p.button || 'left', double: (p.clickCount || 1) > 1, modifiers: p.modifiers || 0 });
@@ -3172,8 +1694,6 @@ async function dispatch(method, p) {
       if (p.cdpMethod === 'Runtime.evaluate' && p.world === 'page') return await pageWorldEval(typeof dbg === 'number' ? { tabId: dbg } : dbg, p.cdpParams || {});
       return await cmd(dbg, p.cdpMethod, p.cdpParams || {});
     }
-    // Frame plumbing for the host-side programmable `page` API (run tool): enumerate cross-origin
-    // frame sessions and get a frame's accumulated top-viewport offset for coordinate translation.
     case 'listFrames': { await need(p.tabId); return { frames: [...st(p.tabId).frames.entries()].map(([sessionId, fr]) => ({ sessionId, url: fr.url || null })) }; }
     case 'frameOffsetOf': { await need(p.tabId); return await frameOffset(p.tabId, p.sessionId); }
     case 'getHistory': {
@@ -3258,9 +1778,6 @@ async function dispatch(method, p) {
         returnByValue: true,
       });
       const v = r.result?.value || { assets: [], inlineSvgs: [] };
-      // The origin bundle_assets trusts comes from the browser, not from the page: the page
-      // controls every value the expression above returns. Bracketing it with two reads also
-      // catches a navigation that lands mid-inventory.
       const after = (await cmd(p.tabId, 'Page.getFrameTree'))?.frameTree?.frame || {};
       if (!before.loaderId || before.loaderId !== after.loaderId) throw new Error('the page navigated during page_assets — call it again');
       const s = st(p.tabId);
@@ -3297,8 +1814,7 @@ async function dispatch(method, p) {
       let pagePrivate = false;
       try { pagePrivate = isPrivateHost(new URL(pageOrigin).hostname); } catch {}
       let picked = [...s.assets.values()];
-      if (p.assetIds && p.assetIds.length) picked = picked.filter((a) => p.assetIds.includes(a.id));
-      else if (p.kinds && p.kinds.length) picked = picked.filter((a) => p.kinds.includes(a.kind));
+      if (p.kinds && p.kinds.length) picked = picked.filter((a) => p.kinds.includes(a.kind));
       picked = picked.filter((a) => a.url).slice(0, Math.min(p.limit || 60, 200));
 
       const PER_ASSET_CAP = 12 * 1024 * 1024, TOTAL_CAP = 64 * 1024 * 1024;
@@ -3526,9 +2042,6 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     s.onFrame?.(cdpParams);
     return;
   }
-  // Generic event ring, on top of the console/network digests below. read_console and read_network
-  // cover the usual questions; this is for the rest of the protocol — a lifecycle event, a CSS or
-  // Animation domain you enabled yourself via `cdp` — which otherwise fires and is gone.
   if (cdpMethod === 'Page.downloadWillBegin') s.begun = [...(s.begun || []).slice(-49), { guid: cdpParams.guid, url: cdpParams.url, name: cdpParams.suggestedFilename || cdpParams.url }];
   if (!s.events) { s.events = []; s.evSeq = 0; }
   if (cdpParams?.request?.postData?.length > 4000) cdpParams = { ...cdpParams, request: { ...cdpParams.request, postData: cdpParams.request.postData.slice(0, 4000), postDataCut: true } };
@@ -3536,10 +2049,6 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
   if (s.events.length > (s.dev ? 4000 : 1000)) { s.events.shift(); s.evTruncated = true; }
   if (s.dev) recordForDevelopers(tabId, s, source, cdpMethod, cdpParams);
   watchTab(s, tabId, cdpMethod, cdpParams, !source.sessionId);
-  if (cdpMethod === 'Runtime.bindingCalled' && cdpParams.name === '__cbbUserEvent' && s.userRec) {
-    try { const e = JSON.parse(cdpParams.payload); if (e.type !== 'noop' && s.userRec.events.length < 2000) s.userRec.events.push(e); } catch {}
-    return;
-  }
   if (cdpMethod === 'Runtime.executionContextCreated' || cdpMethod === 'Runtime.executionContextDestroyed' || cdpMethod === 'Runtime.executionContextsCleared') {
     if (!s.contexts) s.contexts = new Map();
     const key = source.sessionId || 'main';
@@ -3579,9 +2088,6 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
     else if (s.dialogWaiters) for (const w of [...s.dialogWaiters]) w(s.dialog);
   } else if (cdpMethod === 'Page.javascriptDialogClosed') {
     s.dialog = null; s.dialogClosedAt = Date.now();
-  } else if (cdpMethod === 'Page.loadEventFired' && !source.sessionId) {
-    s.lastLoadTs = Date.now();
-    if (s.loadWaiters) { for (const w of s.loadWaiters) w(); s.loadWaiters = []; }
   } else if (cdpMethod === 'Log.entryAdded') {
     // Network and browser-intervention errors (failed loads, CSP, mixed content). This is the part
     // of the old console stream that needs no Runtime domain.
@@ -3591,7 +2097,7 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
       if (s.console.length > 500) s.console.shift();
     }
   } else if (cdpMethod === 'Page.frameStartedNavigating' && !source.sessionId && (!s.topFrameId || cdpParams.frameId === s.topFrameId)) {
-    s.navStartTs = Date.now(); s.lastNavStart = { loaderId: cdpParams.loaderId, ts: Date.now() };
+    s.navStartTs = Date.now();
   } else if (cdpMethod === 'Page.windowOpen' || (cdpMethod === 'Page.frameRequestedNavigation' && /^new/.test(cdpParams.disposition || ''))) {
     if (s.lastActionTs && Date.now() - s.lastActionTs < ADOPT_WINDOW_MS) noteAgentOpen(cdpParams.url);
   } else if ((cdpMethod === 'Page.frameRequestedNavigation' || cdpMethod === 'Page.frameStartedLoading') && !source.sessionId && (!s.topFrameId || cdpParams.frameId === s.topFrameId)) {
@@ -3602,16 +2108,10 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
   } else if (cdpMethod === 'Page.frameNavigated') {
     if (!cdpParams.frame?.parentId && !source.sessionId) { s.leavingTs = 0; s.empty = /^(about:blank)?$/.test(cdpParams.frame?.url ?? '-'); s.topFrameId = cdpParams.frame?.id; s.navCommitTs = Date.now(); s.commitUrl = (cdpParams.frame?.url || '') + (cdpParams.frame?.urlFragment || ''); if (s.commitWaiters) { for (const w of s.commitWaiters) w(); s.commitWaiters = []; } }
     // A new document in some frame: the isolated world we made in its old document is gone.
-    if (s.worlds) { s.worlds.delete(source.sessionId || 'main'); s.worlds.delete('main:' + (source.sessionId || 'main')); if (cdpParams.frame?.id) s.worlds.delete((source.sessionId || 'main') + '#' + cdpParams.frame.id); }
+    if (s.worlds) { s.worlds.delete(source.sessionId || 'main'); s.worlds.delete('main:' + (source.sessionId || 'main')); }
     if (!cdpParams.frame?.parentId) {
-      // New main-frame document: every backendDOMNodeId from the old one is dead, so a delta against
-      // it would be pure noise. Drop the baseline and let the next read_page return a full tree. The
-      // asset inventory goes too: its URLs and origin belong to the old document.
-      s.ax = null; s.listenerBids = null; s.assets = null; s.assetsDoc = null; s.challenge = null;
+      s.assets = null; s.assetsDoc = null;
       if (s.contexts) s.contexts.delete('main');
-      // The user recorder's document-start script runs in the new document's world; give that world
-      // the binding it reports through (bindings reach only worlds that exist when added).
-      if (s.userRec) rawCmd({ tabId }, 'Runtime.addBinding', { name: '__cbbUserEvent', executionContextName: WORLD }).catch(() => {});
     }
   } else if (cdpMethod === 'Target.attachedToTarget') {
     // A cross-origin child frame attached. Enable its domains, resolve its owner <iframe> in the
@@ -3636,9 +2136,7 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
 });
 const debuggerGone = (source, reason) => {
   if (source.tabId == null) return;
-  const s = state.get(source.tabId);
   if (reason === 'canceled_by_user') setTrouble(source.tabId, 'bar', 'the user closed the browser\'s "is debugging this browser" bar, which took control of the tab away');
-  if (s?.paused) { s.attached = false; s.worlds = null; return; }
   state.delete(source.tabId);
 };
 chrome.debugger.onDetach.addListener(debuggerGone);
