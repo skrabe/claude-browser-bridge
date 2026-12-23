@@ -1632,6 +1632,7 @@
     if (record.role === 'heading') return clean(element.innerText).slice(0, 60) === clean(record.name).slice(0, 60) ? element : null;
     return record.role === 'scroll' || roleOf(element) === record.role || (record.role === 'clickable' && !roleOf(element)) ? element : null;
   };
+  const sameSpot = (element, record) => !!record.place && spotOf(element)?.steps === record.place;
   const lostTwin = (role, name, row, since) => {
     const found = [...store.records.values()].filter(other => other.role === role && other.name === name && other.row === row && other.seen >= since && isOrphan(other));
     return found.length === 1 ? found[0] : null;
@@ -1701,7 +1702,7 @@
       const row = entry.role === 'draggable' ? '' : rowContext(element, name);
       entry.row = row;
       entry.section = row || entry.plain ? '' : sectionOf(element, name);
-      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, inside: isInside(element) };
+      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, place: /\d[)\]]?$/.test(name) ? spotOf(element)?.steps : null, inside: isInside(element) };
       const known = store.byElement.get(element);
       if (known) {
         const onlyOne = FIELD_ROLES.has(entry.role) && !partial && !!name && known.name === name && same.get(entry.role + name) === 1;
@@ -2561,6 +2562,7 @@
         return entry.record.id;
       },
       atSpot,
+      sameSpot,
       stoodBeside: (element, record) => {
         const other = store.byElement.get(element);
         return !!other && other !== record && other.born <= record.seen;

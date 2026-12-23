@@ -403,6 +403,7 @@
   };
   const idOf = item => T.idFor(item.element, item.role, clip(item.name || '', 200), undefined, controls().filter(other => other.role === item.role && other.name === item.name).length <= 1);
 
+  const bare = name => clean(name || '').replace(/ [([]?\d[\d.,]*\+?[)\]]?$/, '');
   const alive = id => {
     try {
       return reader.resolve(id);
@@ -414,6 +415,11 @@
       if (settled && (record.role === 'scroll' || record.role === 'heading' || T.aroundOf(settled, '') === record.around)) {
         T.rebind(id, settled);
         return settled;
+      }
+      const counted = /\p{L}/u.test(bare(record.name)) && bare(record.name) !== clean(record.name) ? controls().filter(item => item.role === record.role && bare(item.name) === bare(record.name)) : [];
+      if (counted.length === 1 && (record.role === 'tab' || counted[0].element.closest('nav,aside,header,[role=navigation],[role=complementary],[role=banner],[role=tablist]')) && T.sameSpot(counted[0].element, record) && (counted[0].element.getAttribute('href') || '') === record.href) {
+        T.rebind(id, counted[0].element);
+        return counted[0].element;
       }
       const same = (/^(row|listitem)$/.test(record.role) ? rowsOf(record.role) : controls()).filter(item => item.role === record.role && !T.stoodBeside(item.element, record) && (record.name ? clean(item.name) === clean(record.name) : T.aroundOf(item.element, '') === record.around) && (item.element.getAttribute('href') || '') === record.href);
       const placed = record.row ? same.filter(item => T.rowContext(item.element, item.name) === record.row) : same.length > 1 || record.twin ? same.filter(item => T.sectionOf(item.element, item.name) === record.section) : same;
