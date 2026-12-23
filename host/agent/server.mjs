@@ -1732,7 +1732,8 @@ const changesNow = async (context, screen) => {
     }
     const at = each.kind === 'text' && screen ? screen.indexOf(`[${each.id}] `) : -1;
     if (at >= 0 && screen.slice(at, at + 400).split('\n')[0].includes(` = "${String(each.whole).slice(0, 20)}`)) continue;
-    lines.push(`${each.name ? `${each.name}: ` : ''}${each.from || '(empty)'} -> ${each.value || '(empty)'}`);
+    const [from, to] = [each.from, each.value].map(value => scrub(value)).map(value => (value.length > 40 ? value.slice(0, 40) + '…' : value || '(empty)'));
+    lines.push(`${each.name ? `${each.name}: ` : ''}${from} -> ${to}`);
   }
   return lines.length ? `changed: ${lines.slice(0, 20).join(' · ')}${lines.length > 20 ? ` · and ${lines.length - 20} more` : ''}` : '';
 };

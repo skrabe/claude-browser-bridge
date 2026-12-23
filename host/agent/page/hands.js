@@ -1949,8 +1949,8 @@
     }
     if (element.tagName === 'SELECT') return { key: id, kind: 'select', name: named(element, nameOf(element, 'select') || T.groupLabel(element) || leadOf(element)), value: told([...element.selectedOptions].map(option => clean(option.text)).join(', ')) };
     if (roleOf(element) === 'slider') return { key: id, kind: 'slider', name: named(element, nameOf(element, 'slider') || leadOf(element)), value: told(element.getAttribute('aria-valuetext') || (element.tagName === 'INPUT' ? element.value : element.getAttribute('aria-valuenow')) || '') };
-    if (field) return isSecret(field) || /^(file|submit|button|reset|image|hidden)$/.test(field.type) ? null : { key: id, kind: 'text', name: named(field, nameOf(field, roleOf(field)) || leadOf(field)), value: told(field.value), whole: field.value };
-    if (element.isContentEditable) return { key: id, kind: 'text', name: named(element, clean(element.getAttribute('aria-label')) || leadOf(element)), value: told(element.innerText), whole: clean(element.innerText) };
+    if (field) return isSecret(field) || /^(file|submit|button|reset|image|hidden)$/.test(field.type) ? null : { key: id, kind: 'text', name: named(field, nameOf(field, roleOf(field)) || leadOf(field)), value: clean(field.value).slice(0, 3000), whole: field.value };
+    if (element.isContentEditable) return { key: id, kind: 'text', name: named(element, clean(element.getAttribute('aria-label')) || leadOf(element)), value: clean(element.innerText).slice(0, 3000), whole: clean(element.innerText) };
     const face = pickFace(element, id, picks);
     if (face) pickedAt.set(id, { path: face.name ? pathTo(element) : null, name: face.name });
     return face;

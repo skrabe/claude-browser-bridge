@@ -84,6 +84,11 @@ export const cases = [
     const reply = await act({ do: 'click', on: { text: 'numbered', role: 'button' } }, { do: 'click', on: { text: 'bulleted', role: 'option' } }, { do: 'type', on: 'Nickname', text: 'geheim1' }, { do: 'click', on: 'Leave' });
     ok('list', changed(reply) === 'List style: numbered -> bulleted', reply.s);
   }],
+  ['a kept secret in a plain field stays hidden in the change line', 'settings', async ({ act, ok }) => {
+    const long = 'k7'.repeat(40);
+    const reply = await act({ do: 'secret', name: 'key', value: long }, { do: 'type', on: 'Nickname', text: '{{secret.key}}' }, { do: 'click', on: 'Leave' });
+    ok('hidden', /Nickname: Ana -> \(secret key\)/.test(reply.s) && !reply.s.includes('k7k7k7'), reply.s);
+  }],
   ['lists that the page redraws whole are told by their title', 'redrawnlists', async ({ act, ok }) => {
     const reply = await act({ do: 'select', on: { text: 'System', near: 'Theme' }, text: 'Dark' }, { do: 'click', on: { text: 'Small', near: 'Size' } }, { do: 'click', on: 'Large' });
     ok('both', changed(reply) === 'Theme: System -> Dark · Size: Small -> Large', reply.s);
