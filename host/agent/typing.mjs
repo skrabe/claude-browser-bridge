@@ -433,6 +433,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
     const { kept } = page().notes;
     const end = work === typeText ? result || id : id;
     context.typed?.add(end);
+    if (!step.here && (await page().handsOn(end, 'noteFilled', end).catch(() => false))) page().notes.typedNow.set(end, typeof step === 'object' && step.append ? null : String(step.text ?? step));
     const now = before && (await look(end));
     if (!now) return result;
     const old = kept.get(id)?.old ?? before.value;

@@ -81,7 +81,7 @@ const forgetTab = key => {
   clearTimeout(views.get(key)?.timer);
   for (const each of [pages, tasks, views, paused, stopped, openers, shownAt, waitedFor, busySince, calm]) each.delete(key);
 };
-const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, stale: null, days: new Map(), kept: new Map(), scene: null, shifted: '', filled: [], last: null, usedAt: 0 });
+const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, stale: null, days: new Map(), kept: new Map(), typedNow: new Map(), scene: null, shifted: '', filled: [], last: null, usedAt: 0 });
 const adopt = async tabId => {
   for (const [key, known] of pages) if (known.tabId === tabId) return key;
   const key = 't' + ++opened;
@@ -439,8 +439,12 @@ const closest = async see => {
   return lines.length ? `. Closest text on the page: ${lines.map(line => J(line)).join(', ')}` : '';
 };
 const missed = async see => {
+  if (see.gone) return '';
   const near = await closest(see);
-  return near || typeof see === 'string' || see.gone || !(see.role || see.near || see.in || see.css) ? near : behindDialog();
+  const dialog = await behindDialog();
+  if (!dialog) return near;
+  const { says = [], empty = [] } = (await page().hands('dialogTrouble').catch(() => null)) || {};
+  return `${near}${dialog}${says.length ? `; it says: ${unmarked(says.join('; '))}` : ''}${empty.length ? `; still empty: ${empty.map(name => J(name)).join(', ')}` : ''}`;
 };
 const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {}) => {
   let begun = awake();
@@ -1053,6 +1057,7 @@ const logic = {
     const id = step.on ? await resolve(step.on, context, { maybe: step.maybe, secs: step.secs, do: 'press' }) : null;
     if (step.on && !id) return void context.log.push(`skipped: no ${say(targetOf(step.on))} to press ${step.key} in`);
     const met = await meet(id, context);
+    if (/(^|\+)(enter|return)$/i.test(step.key)) await refilled(id, context, step.key);
     if (id) await page().handsOn(id, 'focus', id, true);
     if (await page().isPaper()) context.touched.add('pdf');
     const counts = /(^|\+)(enter|return)$/i.test(step.key);
@@ -1623,6 +1628,7 @@ const typeAt = async (id, step, context, { met, bad }) => {
   keep(context, met && { ...met, kind: 'type', text: keptText(met, step.text), enter: step.enter, append: step.append });
   if (!step.enter) return;
   const ready = await page().handsOn(id, 'typedOk', id, '');
+  await refilled(id, context, nameOf(id, step.on));
   if (!ready.gone && !ready.focused) await page().handsOn(id, 'focus', id, true);
   await stake(context, nameOf(id, step.on) + ' + Enter', 'key:Enter', step.again);
   await page().chord('Enter');
@@ -1811,7 +1817,24 @@ const savePrint = async () => {
   }
 };
 const FULL = /full.?screen|vollbild|plein.?écran|pantalla completa|schermo intero|volledig scherm/i;
+const ABANDONS = /^(cancel|close|clear|reset|discard|dismiss|back|×|x)\b/i;
+const refilled = async (id, context, label) => {
+  const { typedNow: filled } = page().notes;
+  if (!filled.size || ABANDONS.test(label)) return;
+  const lost = () => (id ? page().handsOn(id, 'emptied', [...filled.keys()], id) : page().hands('emptied', [...filled.keys()], null)).catch(() => []);
+  const gone = await lost();
+  if (!gone.length) return;
+  const texts = new Map(filled);
+  const names = list => list.map(each => J(each.name || each.id)).join(' and ');
+  for (const each of gone) await typeInto(each.id, { text: texts.get(each.id) ?? each.value }, context);
+  await stillness();
+  let again = await lost();
+  for (const end = awake() + 500; !again.length && awake() < end; await wait(50)) again = await lost();
+  if (again.length) throw new Surprise(`the page keeps emptying ${names(again)} after it was filled, so ${J(label)} was not pressed`);
+  context.log.push(`the page had emptied ${names(gone)}, so ${gone.length > 1 ? 'they were' : 'it was'} filled again before ${J(label)} was pressed`);
+};
 const act = async (kind, id, step, context, bad, met) => {
+  if (kind === 'click') await refilled(id, context, nameOf(id, step.on));
   const wanted = kind === 'click' && context.next?.do === 'expect' && context.next.see ? context.next.see : null;
   const missing = wanted && !wanted.gone && !(await page().hands('sees', wanted).catch(() => true)) ? wanted : null;
   const asking = /^f\d+e/.test(id) ? await page().botCheck().catch(() => null) : null;
@@ -1836,7 +1859,7 @@ const act = async (kind, id, step, context, bad, met) => {
     if (step.force) {
       await page().force(id);
       context.log.push('clicked by script (force), not with the mouse');
-    } else await pressSafely(id, context, { at: step.at, text: typeof targetOf(step.on)?.text === 'string' ? targetOf(step.on).text : null, button: /^(right|middle)$/.test(step.button) ? step.button : 'left', count: step.double ? 2 : 1 });
+    } else await pressSafely(id, context, { at: step.at, text: typeof targetOf(step.on)?.text === 'string' ? targetOf(step.on).text : null, button: /^(right|middle)$/.test(step.button) ? step.button : 'left', count: step.double ? 2 : 1, again: () => refilled(id, context, nameOf(id, step.on)) });
     if (context.touched.has(id)) drawnAt = { id, time: Date.now() };
   } catch (error) {
     if (/blocks it until answered/.test(error.message)) error.delivered = true;
@@ -2179,6 +2202,7 @@ const steps = async (list, whole) => {
           }
         }
       }
+      if (step.enter || !/^(type|select|check|form|read|look|find|wait|expect|hover|scroll|if|first_of|each|repeat)$/.test(step.do)) page()?.notes.typedNow.clear();
       if (left) await stillThere(left, inner);
       if (stale && context.log.slice(logged).some(line => line.startsWith('skipped:'))) page().notes.stale = null;
       if (!context.mute && (CHANGES.test(step.do) || step.do === 'hover')) await noteLayers(here().tab === home && before === page()?.doc() ? number : 0);

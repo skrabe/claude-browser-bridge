@@ -11,6 +11,7 @@ export const pages = {
   settings: `<title>Settings</title><h1>Notifications</h1><p><label><input type=checkbox id=men> Mentions</label></p><p>Digest <button role=switch aria-checked=true aria-label=Digest id=dig onclick="this.setAttribute('aria-checked',this.getAttribute('aria-checked')!=='true')">.</button></p><p><label>Sound <select id=snd><option>Chime<option>Bell<option>None</select></label></p><p><label>Weight <input type=range id=w min=100 max=900 value=450></label></p><fieldset><legend>Frequency</legend><label><input type=radio name=r checked> Daily</label><label><input type=radio name=r> Weekly</label></fieldset><p><label>Nickname <input id=nick value=Ana></label></p><div><span>List style</span> <div id=t role=button tabindex=0 aria-haspopup=listbox style="display:inline-block;border:1px solid;cursor:pointer">numbered ▾</div></div><div id=m style="${list}" hidden><div role=option onclick="pick(this)">numbered</div><div role=option onclick="pick(this)">bulleted</div></div><p><a href="#x" onclick="document.body.innerHTML='<h1>Other page</h1>'">Leave</a></p><script>t.onclick=()=>m.hidden=!m.hidden;const pick=o=>{t.textContent=o.textContent+' ▾';m.hidden=true}</script>`,
   rowsettings: `<title>Channels</title><h1>Channels</h1><table>${['Slack', 'Mail', 'Phone'].map(name => `<tr><td>${name}</td><td><button role=switch aria-checked=false aria-label=Enabled onclick="this.setAttribute('aria-checked','true')">.</button></td></tr>`).join('')}</table>`,
   reverts: `<title>Prefs</title><h1>Prefs</h1><label><input type=checkbox id=a> Alerts</label><label>Tone <select id=s><option>Soft<option>Loud</select></label><button onclick="a.checked=false;s.selectedIndex=0">Apply</button><button onclick="out.textContent='ok'">Save</button><button onclick="a.checked=false">Reset</button>${out}`,
+  during: dialog({ after: "addEventListener('pointerdown',e=>{if(window.once&&e.target.textContent==='Add tag'){once=false;setTimeout(draw)}},true)" }),
   chat: `<title>Chat</title><h1>Chat</h1><div id=log></div><input id=i aria-label=Message><button onclick="out.textContent='menu'">Menu</button>${out}<script>i.onkeydown=e=>{if(e.key==='Enter'){log.innerHTML+='<p>'+i.value+'</p>';i.value=''}}</script>`,
   prefilled: search('CVS Pharmacy #4521', 'f.oninput=draw;f.onfocus=draw'),
   deadsearch: search('', ''),
@@ -110,9 +111,15 @@ export const cases = [
     ok('names what there is', stopped(none) && /Standard \| Express/.test(none.s), none.s);
   }],
   ['a field the page redrew empty is filled again before the button', 'lost', async ({ act, js, ok }) => {
-    const reply = await act({ do: 'click', on: '+ Add tag' }, { do: 'type', on: 'Tag name', text: 'VIP' }, { do: 'type', on: 'Note', text: 'by phone' }, { do: 'js', code: 'draw()' }, { do: 'click', on: { text: 'Add tag', role: 'button', in: 'dialog' } }, { do: 'expect', see: 'VIP' });
+    await js('wipe(2200)');
+    const reply = await act({ do: 'click', on: '+ Add tag' }, { do: 'type', on: 'Tag name', text: 'VIP' }, { do: 'type', on: 'Note', text: 'by phone' }, { do: 'wait', secs: 2 }, { do: 'click', on: { text: 'Add tag', role: 'button', in: 'dialog' } }, { do: 'expect', see: 'VIP' });
     ok('added once', (await js('tags.join()+out.textContent')) === 'VIP/by phonepressed ', reply.s);
     ok('told', /the page had emptied "Tag name \*" and "Note", so they were filled again/.test(reply.s), reply.s);
+  }],
+  ['a field emptied while the button is pressed is filled before the press is repeated', 'during', async ({ act, js, ok }) => {
+    await js('window.once=true');
+    const reply = await act({ do: 'click', on: '+ Add tag' }, { do: 'type', on: 'Tag name', text: 'VIP' }, { do: 'click', on: { text: 'Add tag', role: 'button', in: 'dialog' } }, { do: 'expect', see: 'VIP' });
+    ok('added once', (await js('tags.join()+out.textContent')) === 'VIPpressed ', (await js('tags.join()+out.textContent')) + reply.s);
   }],
   ['a page that keeps emptying a field stops the plan before the button', 'always', async ({ act, js, ok }) => {
     const reply = await act({ do: 'click', on: '+ Add tag' }, { do: 'type', on: 'Tag name', text: 'VIP' }, { do: 'wait', secs: 1 }, { do: 'click', on: { text: 'Add tag', role: 'button', in: 'dialog' } });

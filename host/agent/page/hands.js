@@ -1263,16 +1263,26 @@
     for (const element of document.querySelectorAll(ASKED)) if (visible(element)) counts[nameOf(element, roleOf(element))] = (counts[nameOf(element, roleOf(element))] || 0) + 1;
     return counts;
   };
+  const PROBLEMS = '[role=alert],[aria-invalid=true],[aria-live=assertive]:not([role=dialog]),.error,.error-message,.field-error,.invalid-feedback,.form-error,[class*=error-message],[class*=errorMessage],[class*=error_message],[class*=error-summary]';
   const problems = known => {
     const now = known ? fieldCounts() : {};
     const fresh = Object.fromEntries(Object.entries(now).map(([name, count]) => [name, count - (known[name] || 0)]));
-    const found = [...document.querySelectorAll('[role=alert],[aria-invalid=true],[aria-live=assertive]:not([role=dialog]),.error,.error-message,.field-error,.invalid-feedback,.form-error,[class*=error-message],[class*=errorMessage],[class*=error_message],[class*=error-summary]')].filter(visible).map(element => {
+    const found = [...document.querySelectorAll(PROBLEMS)].filter(visible).map(element => {
       if (known && element.matches('[aria-invalid=true]') && element.matches(ASKED) && !clean(element.value ?? element.innerText) && fresh[nameOf(element, roleOf(element))]-- > 0) return '';
       if (element.matches('[aria-invalid=true]') && element.matches('input,select,textarea,[role]')) return `field "${nameOf(element, roleOf(element))}" is marked invalid${clean(element.validationMessage) ? ': ' + clean(element.validationMessage) : ''}`;
       const text = clip(clean(element.innerText), 200);
       return TROUBLE.test(text) || FAILED.test(element.getAttribute('class') || '') ? text : '';
     });
     return [...new Set(found.filter(Boolean))].slice(0, 6);
+  };
+
+  const dialogTrouble = () => {
+    const { modal } = world();
+    if (!modal) return null;
+    const inside = element => T.composedContains(modal, element);
+    const says = [...document.querySelectorAll(PROBLEMS)].filter(element => inside(element) && visible(element) && !element.matches('input,select,textarea')).map(element => clip(clean(element.innerText), 160)).filter(text => TROUBLE.test(text));
+    const empty = controls().filter(item => inside(item.element) && (isField(item) || item.role === 'select') && 'value' in item.element && !item.element.value && !item.element.disabled && (item.element.required || item.element.getAttribute('aria-required') === 'true' || /\*\s*$/.test(item.name)));
+    return { says: [...new Set(says)].slice(0, 3), empty: empty.slice(0, 6).map(item => clip(item.name, 60)) };
   };
 
   const DATE_TYPES = new Set(['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range']);
@@ -2915,6 +2925,30 @@
     const field = fieldIn(alive(id));
     return field?.matches('input,textarea') && !T.isMasked(field) ? field.value : null;
   };
+  const fillings = new Map();
+  const timesShown = text => low(pageText()).split(low(text)).length - 1;
+  const noteFilled = id => {
+    const field = fieldIn(alive(id));
+    if (!field?.matches('input,textarea') || !field.value.trim() || /^(search|date|time|range|color|file)$/.test(field.type) || /^(searchbox|combobox)$/.test(roleOf(field))) return false;
+    fillings.set(id, { field: new WeakRef(field), value: field.value, shown: timesShown(field.value) - (field.tagName === 'TEXTAREA' ? 1 : 0) });
+    return true;
+  };
+  const FORMS = 'form,dialog,[role=dialog],[role=alertdialog]';
+  const emptied = (ids, by) => {
+    const from = by ? alive(by) : deepActive();
+    if (!from || (by && !isEntry(by) && !/^(button|clickable)$/.test(kindOf(from) || roleOf(from)))) return [];
+    return ids.flatMap(id => {
+      const was = fillings.get(id);
+      if (!was || was.field.deref()?.isConnected) return [];
+      try {
+        const field = fieldIn(alive(id));
+        const together = [from, field].some(each => (box => !!box && box.contains(from) && box.contains(field))(each.closest(FORMS)));
+        return together && !field.value && visible(field) && !field.disabled && !field.readOnly && timesShown(was.value) <= was.shown ? [{ id, value: was.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }] : [];
+      } catch {
+        return [];
+      }
+    });
+  };
   const SELECTED = '[aria-selected=true],[aria-current]:not([aria-current=false]),.active,.selected,.current,.on,.is-active,.is-selected,.is-current';
   const holdings = ids => {
     const own = [];
@@ -3032,7 +3066,7 @@
   };
 
   globalThis.pageHands = {
-    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, noteFilled, emptied, dialogTrouble, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
