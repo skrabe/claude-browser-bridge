@@ -1787,7 +1787,9 @@
   };
   const leadOf = (element, name) => {
     const row = rowHolder(element, name);
-    return row ? headOf(row).text : '';
+    const lead = row && headOf(row).element;
+    const holdsList = () => [...row.querySelectorAll('*')].some(node => node.childElementCount > 1 && !node.contains(element) && [...node.children].every(child => child.tagName === node.firstElementChild.tagName && child.className === node.firstElementChild.className && child.textContent.trim()));
+    return lead && holdsList() ? gatherText(lead, 200) : '';
   };
   const isEdited = (known, row, element, name) => {
     const words = text => new Set(text.toLowerCase().split(/\s+/));
