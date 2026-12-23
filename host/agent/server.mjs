@@ -1081,6 +1081,12 @@ const logic = {
       return page().rollPaper(step.pages ?? 0.85);
     }
     if (step.to && !/^(the )?(very )?(top|bottom|start|end|left|right)$/i.test(step.to)) step = { ...step, on: step.on ? { ...targetOf(step.to), in: step.on } : step.to, to: undefined };
+    if (step.on && !isId(step.on)) {
+      const target = targetOf(step.on);
+      const areas = /^scroll(able)? (area|box)$/i.test(target.text) && !target.role ? await page().hands('scrollAreas').catch(() => []) : [];
+      const shared = areas.length === 1 ? areas[0] : await page().hands('sharedScroller', target).catch(() => '');
+      if (shared && (step.to || step.by || step.pages || step.sideways || areas.length)) step = { ...step, on: shared };
+    }
     const id = step.on ? await resolve(step.on, context, targetOf(step.on).role === 'main' && !targetOf(step.on).text ? { maybe: true, secs: 0.4 } : { maybe: step.maybe, secs: step.secs }) : null;
     if (step.on && !id && step.maybe) return void context.log.push(`skipped: no ${say(targetOf(step.on))} to scroll to`);
     if (typeof step.to === 'string') {
@@ -1648,6 +1654,7 @@ const typeAt = async (id, step, context, { met, bad }) => {
   recordSent(context, after.sent);
   answered(context, after.sent);
   closeReceipt(context);
+  if (!after.moved && /\d{4}/.test(step.text) && (await page().handsOn(id, 'typedOk', id, '').catch(() => null))?.value) page().notes.days.set(id, String(step.text));
   if (/^e/.test(id) && !after.moved && !after.changed && !after.sent.length && !after.downloads.length && !after.windows.length) context.log.push(`the page did not react to typing in ${id} and pressing Enter, so it may not have kept the value`);
   return context.left ? newProblems(bad, context) : undefined;
 };
@@ -2029,12 +2036,26 @@ const insert = (value, context, key) => {
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, NESTED.test(name) ? inner : insert(inner, context, name)]));
 };
+const partOf = (notes, name) => {
+  const [root, ...steps] = name.split(/[.[\]]+/).filter(Boolean);
+  if (!steps.length || !Object.hasOwn(notes, root)) return undefined;
+  let value = notes[root];
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  for (const step of steps) value = value != null && Object.hasOwn(Object(value), step) ? value[step] : undefined;
+  return value != null && typeof value === 'object' ? JSON.stringify(value) : value;
+};
 const withoutIds = value => String(value).replace(/\[(?:f\d+)?e\d+\] ?/g, '');
 const filledIn = (value, context, key) => value.replace(/\{\{([^{}]+)\}\}/g, (whole, inside) => {
     const name = inside.trim();
     const secret = /^secret\.(.*)$/.exec(name)?.[1];
     const notes = context.notes;
-    const known = secret ? more.secret(secret) : Object.hasOwn(notes, name) ? notes[name] : context.given[name];
+    const known = secret ? more.secret(secret) : Object.hasOwn(notes, name) ? notes[name] : (context.given[name] ?? partOf(notes, name));
     if (known != null) return key === 'code' ? quoted(withoutIds(known)) : withoutIds(known);
     if (secret) throw new Surprise(`there is no secret "${secret}". ${more.secretNames().length ? 'Kept: ' + more.secretNames().join(', ') : 'None is kept (they are forgotten when this tool restarts)'}. Nothing was typed`);
     if (context.reads.has(name)) throw new Surprise(`nothing has been read as "${name}" yet`);

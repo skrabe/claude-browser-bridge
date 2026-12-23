@@ -108,7 +108,9 @@
     return node.nodeType === 3 ? clean(node.nodeValue) : gatherText(node, 240);
   };
   const ticks = { since: 0, counts: new Map(), before: new Map() };
-  const observer = new MutationObserver(mutations => {
+  const observer = new MutationObserver(records => {
+    const mutations = records.filter(({ type, target, attributeName, attributeNamespace, oldValue }) => (type === 'attributes' ? target.getAttributeNS(attributeNamespace, attributeName) !== oldValue : type !== 'characterData' || target.data !== oldValue));
+    if (!mutations.length) return;
     store.mutations++;
     const now = performance.now();
     if (now - ticks.since > 1000) {
@@ -139,7 +141,7 @@
   const observe = root => {
     if (store.observedRoots.has(root)) return;
     store.observedRoots.add(root);
-    observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+    observer.observe(root, { subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
   };
   observe(document);
 
@@ -790,6 +792,7 @@
     const names = [...new Set(hidden.map(each => clip(nameOf(each, roleOf(each)), 24)).filter(Boolean))].slice(0, 14);
     return names.length ? ` (its buttons show while in use, name them directly: ${names.join(', ')})` : ' (hover it to show its buttons)';
   };
+  const WRITTEN = { time: 'time, HH:MM', month: 'month, YYYY-MM', week: 'week, YYYY-Www', 'datetime-local': 'date and time, YYYY-MM-DDTHH:MM' };
   const choiceText = (value, empty) => (empty ? ' hint ' : ' = ') + quote(value, LIMITS.value);
   const stateOf = (element, role, name) => {
     let out = '';
@@ -814,7 +817,8 @@
       const low = element.getAttribute('min') ?? element.getAttribute('aria-valuemin');
       const high = element.getAttribute('max') ?? element.getAttribute('aria-valuemax');
       if (low !== null && high !== null && low !== '' && high !== '') out += ` (${clean(low)} to ${clean(high)})`;
-      if (tag === 'INPUT' && ['email', 'tel', 'url', 'password', 'time', 'month', 'week', 'datetime-local'].includes(element.type) && !name.toLowerCase().includes(element.type)) out += ` (${element.type})`;
+      if (tag === 'INPUT' && ['email', 'tel', 'url', 'password'].includes(element.type) && !name.toLowerCase().includes(element.type)) out += ` (${element.type})`;
+      if (tag === 'INPUT' && Object.hasOwn(WRITTEN, element.type)) out += ` (${value ? element.type : WRITTEN[element.type]})`;
       if (name && element.placeholder && tag !== 'BUTTON' && !value && clean(element.placeholder) !== name) out += ' hint ' + quote(element.placeholder, 50);
     } else if (role === 'file' && element.files?.length) out += ' = ' + quote([...element.files].map(file => file.name).join(', '), LIMITS.value);
     else if (role === 'video' || role === 'audio') {
@@ -2729,6 +2733,7 @@
     },
     lastMutation: () => store.lastMutation,
     wasListed: test => [...store.records.values()].some(test),
+    listed: test => [...store.records.values()].filter(test),
     holdRow: element => {
       cache = newCache();
       store.heldRows = [];

@@ -48,7 +48,7 @@
     const root = element.ownerDocument.documentElement;
     const box = element.getBoundingClientRect();
     const view = element.ownerDocument.defaultView;
-    if (view && view.parent !== view && (box.bottom <= 0 || box.right <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
+    if (view && view.parent !== view && (box.bottom + view.scrollY <= 0 || box.right + view.scrollX <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
     let afloat = '';
     for (let node = element.type === 'range' ? T.composedParent(element) : element, climbs = 0; node && climbs < 12; climbs++) {
       const facts = frameOf(node);
@@ -766,6 +766,7 @@
       target = { ...target, role: same };
     }
     const found = matching(target);
+    if (target.label && target.text == null && !found.length) return candidates({ ...target, text: target.label, label: undefined });
     if (target.id || (found.length && !(target.area && found.every(item => item.role === 'text')))) return found;
     if (target.area && target.text && !target.role) {
       const areas = world().all.filter(element => plain(titleOf(element)) === plain(target.text) && visible(element));
@@ -1034,7 +1035,23 @@
   };
   const rankOf = element => +(/^H([1-6])$/.exec(element.tagName)?.[1] || element.getAttribute('aria-level') || 2);
   const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role=heading]';
-  const follows = (first, second) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const lifted = (node, root) => {
+    for (let at = node; at; ) {
+      const own = at.getRootNode();
+      if (own === root) return at;
+      at = own.host || own.defaultView?.frameElement;
+    }
+    return null;
+  };
+  const follows = (first, second) => {
+    const root = first.getRootNode();
+    if (root !== second.getRootNode()) {
+      const near = lifted(second, root);
+      if (near) second = near;
+      else first = lifted(first, second.getRootNode()) || first;
+    }
+    return !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
   const underHeading = heading => {
     const rank = rankOf(heading);
     const next = [...heading.getRootNode().querySelectorAll(HEADINGS)].find(other => follows(heading, other) && rankOf(other) <= rank && visible(other));
@@ -1140,6 +1157,10 @@
     });
   };
   const BUSY_TEXT = /^((loading|please wait|verifying|fetching)\b.{0,40}|(checking|processing|saving|searching|working)\b.{0,40}(…|\.{3}))$/i;
+  const inWindow = element => {
+    const box = reachBox(element);
+    return box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
+  };
   const onScreen = element => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && element.getClientRects().length > 0;
   const inSight = element => {
     if (!visible(element)) return false;
@@ -1266,13 +1287,20 @@
     return { title: dialogTitle(), buttons: buttons.slice(0, 6).map(item => `${clip(item.name, 30)} ${idOf(item)}`), more: Math.max(0, buttons.length - 6) };
   };
   const written = new WeakSet();
-  const pageText = () => {
+  const rendered = element => element.checkVisibility() || (styleOf(element).display === 'contents' && (!T.composedParent(element) || rendered(T.composedParent(element))));
+  const textUnder = root => [...root.childNodes].map(node => (node.nodeType === 3 ? node.nodeValue.trim() : node.nodeType === 1 && !SKIP_TAGS.has(node.tagName) && rendered(node) ? node.innerText || '' : '')).filter(Boolean).join('\n');
+  const fadedIn = (roots, everywhere) => {
+    const faded = roots.filter(element => styleOf(element).opacity === '0' && !element.matches(CONTROL_SELECTOR) && element.innerText?.trim() && (everywhere || inWindow(element)));
+    return faded.filter(element => !faded.some(other => other !== element && T.composedContains(other, element)));
+  };
+  const pageText = strict => {
     let text = document.body?.innerText || '';
     for (const element of world().all) {
       if (element.tagName === 'TEXTAREA' && element.value && !written.has(element) && visible(element)) text += '\n' + element.value;
-      if (element.tagName === 'IFRAME') text += '\n' + (sameOriginDocument(element)?.body?.innerText || '');
-      else if (shadowOf(element)) text += '\n' + [...shadowOf(element).children].map(child => child.innerText || '').join('\n');
+      if (element.tagName === 'IFRAME') text += '\n' + ((rendered(element) && sameOriginDocument(element)?.body?.innerText) || '');
+      else if (shadowOf(element) && rendered(element)) text += '\n' + textUnder(shadowOf(element));
     }
+    for (const element of fadedIn(world().all, strict)) text = text.replace(element.innerText.trim(), () => '');
     return text;
   };
   const heldIn = where => {
@@ -1305,7 +1333,7 @@
       holds = found.length > 0;
       if (!holds && condition.css != null && condition.text != null && !condition.role && !condition.near && !condition.in && !condition.is) {
         const boxes = [document.documentElement, document.body, ...world().all].filter(element => element?.matches(condition.css) && visible(element));
-        const words = boxes.map(element => low(element.matches('html,body') ? pageText() : element.innerText || '')).join('\n');
+        const words = boxes.map(element => low(element.matches('html,body') ? pageText(true) : element.innerText || '')).join('\n');
         holds = [condition.text, ...alternatives(condition.text)].some(text => words.includes(low(text)));
       }
       if (!holds && condition.in && condition.text != null && !condition.role && !condition.near && !condition.is) {
@@ -1315,7 +1343,7 @@
       if (holds && condition.gone && condition.role && condition.text && !found.some(item => item.role === condition.role) && (LANDMARKS[condition.role] || reader.wasListed(record => record.role === condition.role && low(record.name).includes(low(condition.text))))) holds = false;
     } else if (holds && condition.text != null) {
       const flat = text => ` ${low(text)} `.replace(/\s[^\p{L}\p{N}\s$€£+-]+(?=\s)/gu, ' ').replace(/\s+/g, ' ').trim();
-      const page = low(pageText() + '\n' + [...document.querySelectorAll('textarea[readonly],input[readonly]')].filter(element => element.type !== 'password' && visible(element)).map(element => element.value).join('\n'));
+      const page = low(pageText(true) + '\n' + [...document.querySelectorAll('textarea[readonly],input[readonly]')].filter(element => element.type !== 'password' && visible(element)).map(element => element.value).join('\n'));
       const wanted = [condition.text, ...alternatives(condition.text)];
       const month = text => /^\p{L}+\.? \d{4}$/u.test(low(text));
       const holdsMonth = (text, month) => text.split(month).slice(0, -1).some(before => !/\d(st|nd|rd|th|\.|º)?( of| de)? $/.test(before));
@@ -1905,6 +1933,7 @@
         return;
       }
       if (node.nodeType !== 1 || SKIP_TAGS.has(node.tagName) || (!node.checkVisibility({ visibilityProperty: true }) && styleOf(node).display !== 'contents')) return;
+      if (styleOf(node).opacity === '0' && !node.matches(CONTROL_SELECTOR) && !node.querySelector('input,select,textarea') && inWindow(node)) return;
       if (node.tagName === 'BR') return void (node.closest('td,th,[role=cell],[role=gridcell]') ? add(' ') : fresh());
       if (/^(SELECT|INPUT|TEXTAREA)$/.test(node.tagName) && !/^(checkbox|radio)$/.test(node.type)) tag(node);
       if (node.tagName === 'SELECT') return void add(` ${clean([...node.selectedOptions].map(option => option.text).join(', '))} `);
@@ -2894,6 +2923,14 @@
     const backwards = sideways ? style.direction === 'rtl' || element.scrollLeft < 0 : element.scrollTop < 0 || (/flex/.test(style.display) && style.flexDirection === 'column-reverse');
     return { low: backwards ? -room : 0, high: backwards ? 0 : room, now: sideways ? element.scrollLeft : element.scrollTop, view: sideways ? element.clientWidth : element.clientHeight };
   };
+  const sharedScroller = target => {
+    let found = [];
+    try {
+      found = candidates(target);
+    } catch {}
+    const holders = new Set(found.map(item => scrollersOf(item.element).find(node => node.scrollHeight > node.clientHeight + 4)));
+    return found.length > 1 && holders.size === 1 && !holders.has(undefined) ? idOf(found[0]) : '';
+  };
   const scrollerFor = (id, sideways) => {
     if (!id) {
       const page = document.scrollingElement;
@@ -3003,6 +3040,7 @@
     if (!wanted) return false;
     if (maskLeft(value)) return true;
     if (got.length === 2) return ![null, wanted.map(two).join('-')].includes(dayOf(value));
+    if (got.length === 3 && /^\D*\d{1,2}\D+\d{1,2}\D+\d{1,2}\D*$/.test(value)) return !wanted.every(number => got.includes(number % 100));
     if (got.length < 3 || got.length > 6 || !got.some(number => number > 1900 && number < 2200)) return false;
     return !wanted.every(number => got.includes(number));
   };
@@ -3169,7 +3207,7 @@
     return field?.matches('input,textarea') && !T.isMasked(field) ? field.value : null;
   };
   const fillings = new Map();
-  const timesShown = text => low(pageText()).split(low(text)).length - 1;
+  const timesShown = text => low(pageText(true)).split(low(text)).length - 1;
   const noteFilled = id => {
     const field = fieldIn(alive(id));
     if (!field?.matches('input,textarea') || !field.value.trim() || /^(search|date|time|range|color|file)$/.test(field.type) || /^(searchbox|combobox)$/.test(roleOf(field))) return false;
@@ -3318,7 +3356,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
