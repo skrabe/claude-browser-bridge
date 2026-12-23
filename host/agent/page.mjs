@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { rhythm } from './rhythm.mjs';
 import { canStepAside, stepAside, comeBack } from './aside.mjs';
 import crypto from 'node:crypto';
@@ -97,7 +98,7 @@ const notches = (by, calm) => {
   }
   return steps;
 };
-const hand = rhythm(process.env.CBB_RHYTHM || new URL('./rhythm.json', import.meta.url));
+const hand = rhythm(process.env.CBB_RHYTHM || os.homedir() + '/.claude-browser-bridge/rhythm.json');
 export const address = (wanted, base) => {
   const text = String(wanted ?? '').trim();
   const local = /^(localhost|\[::1\]|\d+(\.\d+){3})(:\d+)?([/?#]|$)/i.test(text);
