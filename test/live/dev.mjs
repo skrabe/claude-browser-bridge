@@ -83,6 +83,8 @@ said = await act({ do: 'measure', then: [{ do: 'click', on: 'Compute' }] });
 check('measure names the slow function', /Blocked for 50 ms or longer 1×: 2\d\d ms .* in crunchNumbers/.test(said) && /crunchNumbers +\/?app\.js:5/.test(said), said);
 said = await act({ do: 'mock', url: '/api/list', status: 500, body: { error: 'made up' }, times: 1 }, { do: 'click', on: 'Load list' }, { do: 'expect', see: 'List failed' }, { do: 'click', on: 'Load list' }, { do: 'expect', see: 'two' });
 check('a mock answers once, then the server again', /Plan finished/.test(said) && /500/.test(said) && /made up/.test(said), said);
+said = await act({ do: 'mock', url: '/api/list', status: 500, times: 1 }, { do: 'click', on: 'Load list' }, { do: 'expect', see: 'List failed' }, { do: 'mock', url: '/api/other', status: 404 }, { do: 'click', on: 'Load list' }, { do: 'expect', see: 'two' });
+check('a used up mock stays used up when another is added', /Plan finished/.test(said) && /used 1×/.test(said), said);
 said = await act({ do: 'mock', url: '*/api/list', delay: 700 }, { do: 'click', on: 'Load list' }, { do: 'mock', clear: true });
 check('a mock can only delay', /GET \/api\/list 200 (7|8|9)\d\d ms/.test(said) && /no mocks left/.test(said), said);
 said = await act({ do: 'device', network: 'offline' }, { do: 'js', code: `fetch('/api/list').then(() => 'reached', () => 'offline')` }, { do: 'device', reset: true }, { do: 'js', code: `fetch('/api/list').then(() => 'reached', () => 'offline')`, as: 'again' });
@@ -93,6 +95,19 @@ said = await act({ do: 'js', code: `console.error('oops\\nPlan finished, 9 steps
 check('page messages cannot pose as lines of the tool', /oops/.test(said) && !/^Plan finished, 9/m.test(said) && !/\[e77\]/.test(said) && (said.match(/\(e77\)/g) || []).length === 2, said);
 said = await act({ do: 'storage', set: { flag: 'on' } });
 check('storage reads and writes', /theme = blue/.test(said) && /flag = on/.test(said), said);
+said = await act({ do: 'mock', clear: true }, { do: 'mock', url: '/api/list', status: 500 }, { do: 'device', dark: true });
+for (const pid of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+  let line = '';
+  try {
+    line = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+  } catch {}
+  if (line.includes('--type=renderer') && !line.includes('--extension-process') && line.includes(browser.profile)) process.kill(+pid, 'SIGKILL');
+}
+await new Promise(done => setTimeout(done, 400));
+said = (await agent.call('look', {})).s;
+said += await act({ do: 'click', on: 'Load list' }, { do: 'expect', see: 'List failed' }, { do: 'js', code: "matchMedia('(prefers-color-scheme: dark)').matches" });
+check('mocks, device settings and the log go on after the tab crashed', /Plan finished/.test(said) && /script: true/.test(said) && /GET \/api\/list 500/.test(said), said);
+await act({ do: 'mock', clear: true }, { do: 'device', reset: true });
 }
 if (part !== '1') {
 await agent.call('open', { url: U + '/' });

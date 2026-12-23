@@ -29,7 +29,7 @@ export const launch = async (index, { extension = EXTENSION, downloads } = {}) =
     child.kill();
   });
   for (let round = 0; round < 200; round++) {
-    if (fs.existsSync(sock) && (await fetch(cdp + '/json/version').then(reply => reply.ok, () => false))) return { port, sock, cdp, close };
+    if (fs.existsSync(sock) && (await fetch(cdp + '/json/version').then(reply => reply.ok, () => false))) return { port, sock, cdp, profile, close };
     await new Promise(done => setTimeout(done, 100));
   }
   child.kill();

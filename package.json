@@ -7,7 +7,7 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "test": "node host/test/agent.test.mjs && node host/test/engine.test.mjs && node host/test/run.test.mjs && node extension/test/agent-tabs.test.mjs && node extension/test/assets.test.mjs && node extension/test/occlusion.test.mjs && node extension/test/intent.test.mjs && node extension/test/handlers.test.mjs",
+    "test": "node host/test/agent.test.mjs && node host/test/engine.test.mjs && node host/test/run.test.mjs && node extension/test/agent-tabs.test.mjs && node extension/test/reconnect.test.mjs && node extension/test/assets.test.mjs && node extension/test/occlusion.test.mjs && node extension/test/intent.test.mjs && node extension/test/handlers.test.mjs",
     "test:live": "node test/live/suite.mjs",
     "test:soak": "node test/live/soak.mjs"
   },

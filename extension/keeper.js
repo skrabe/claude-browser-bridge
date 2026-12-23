@@ -11,7 +11,7 @@ const front = new Map();
 const keeperReady = (async () => {
   const mark = await browserRunMark();
   const saved = (await chrome.storage.local.get(KEEPER_KEY).catch(() => ({})))[KEEPER_KEY];
-  if (!saved || saved.mark !== mark) return;
+  if (!saved || saved.mark !== mark || mark !== (await browserRunMark())) return;
   for (const [id, each] of saved.agents) if (!agents.has(id)) agents.set(id, { ...each, groups: each.groups || {}, tabs: new Set(each.tabs), worked: new Set(each.worked), taken: new Set(each.taken), here: false });
   setTimeout(() => {
     for (const [id, each] of agents) if (!each.here && !each.ended) finishAgent(id);

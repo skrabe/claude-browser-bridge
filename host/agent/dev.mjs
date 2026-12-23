@@ -53,10 +53,18 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
   };
   const turnOn = async page => {
     const state = stateOf(page);
-    const { sequence } = await link.call('developer', { tabId: page.tabId, on: true });
-    if (!state.on) state.seen = 0;
+    const { sequence, fresh } = await link.call('developer', { tabId: page.tabId, on: true });
+    if (!state.on || fresh) state.seen = state.told = 0;
+    const lost = state.on && fresh;
     state.on = true;
+    if (lost && state.mocks.length) await sendMocks(page);
+    if (lost && state.device) await setDevice(page, state.device);
     return sequence;
+  };
+  const sendMocks = async page => {
+    const state = stateOf(page);
+    const { mocks } = await link.call('developerMocks', { tabId: page.tabId, mocks: state.mocks });
+    if (mocks) state.mocks = mocks;
   };
   const begin = async (page, url, wanted) => {
     if (wanted === false) return (stateOf(page).off = true);
@@ -64,13 +72,14 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
     if (wanted || isMine(url)) await turnOn(page);
   };
   const active = page => !!page && stateOf(page).on;
-  const mark = async page => (active(page) ? (await link.call('developer', { tabId: page.tabId, on: true })).sequence : 0);
+  const mark = async page => (active(page) ? turnOn(page) : 0);
   const logOf = async (page, options) => {
     let log = await link.call('developerLog', { tabId: page.tabId, ...options });
     if (log.lost) {
       await turnOn(page);
       log = await link.call('developerLog', { tabId: page.tabId, ...options });
     }
+    if (log.mocks?.length) stateOf(page).mocks = log.mocks;
     return log;
   };
 
@@ -535,9 +544,9 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
     else {
       if (!step.url) fail(`mock needs url. ${GUIDE.mock}`);
       if (step.status == null && step.body === undefined && !step.delay && !step.fail) fail(`mock needs status, body, delay or fail. ${GUIDE.mock}`);
-      state.mocks = [...state.mocks.filter(each => each.url !== step.url || each.method !== step.method), { url: step.url, method: step.method, status: step.status, body: step.body, headers: step.headers, delay: step.delay, fail: step.fail, left: step.times }];
+      state.mocks = [...state.mocks.filter(each => each.url !== step.url || each.method !== step.method), { url: step.url, method: step.method, status: step.status, body: step.body, headers: step.headers, delay: step.delay, fail: step.fail, left: step.times, id: crypto.randomUUID() }];
     }
-    await link.call('developerMocks', { tabId: page.tabId, mocks: state.mocks });
+    await sendMocks(page);
     return state.mocks.length ? `mocked: ${state.mocks.map(each => each.url).join(', ')}` : 'no mocks left';
   };
   const shotStep = async (page, step, context) => {

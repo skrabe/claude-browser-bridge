@@ -83,6 +83,19 @@ const store = {};
   ok('the stale record is pruned from storage', (store['cbb.agentTabs'] || []).length === 0);
 }
 
+{
+  const before = { 'cbb.browserRunStartedAt': 1000, 'cbb.agents': { mark: 1000, agents: [['old', { name: 'old', tabs: [USER_TAB], worked: [], taken: [] }]] } };
+  const { ctx, chrome } = boot(before);
+  for (const f of chrome._startup) f();
+  await vm.runInContext('keeperReady', ctx);
+  ok('agents of the last browser run are not taken over', vm.runInContext('agents.size', ctx) === 0);
+  const late = boot({ 'cbb.browserRunStartedAt': 1000, 'cbb.agents': { mark: 1000, agents: [['old', { name: 'old', tabs: [USER_TAB], worked: [], taken: [] }]] } });
+  await vm.runInContext('keeperReady', late.ctx);
+  ok('agents survive an extension reload', vm.runInContext('agents.size', late.ctx) === 1);
+  for (const f of late.chrome._startup) f();
+  ok('a late startup event still drops them', vm.runInContext('agents.size', late.ctx) === 0);
+}
+
 // 5. The TTL is the backstop for a build where onStartup never arrives.
 {
   const aged = { 'cbb.browserRunStartedAt': 1, 'cbb.agentTabs': [{ id: USER_TAB, at: Date.now() - 48 * 60 * 60 * 1000 }] };

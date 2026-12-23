@@ -1496,8 +1496,11 @@
     const element = alive(id);
     const chosen = nativeMatches(id, wanted);
     if (element.multiple) for (const option of element.options) option.selected = chosen.includes(option);
-    else setValue(id, chosen[0].value);
-    if (element.multiple) element.dispatchEvent(new Event('change', { bubbles: true }));
+    else {
+      element.selectedIndex = chosen[0].index;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    element.dispatchEvent(new Event('change', { bubbles: true }));
     return clean(chosen[0].text);
   };
   const FIELD = 'input:not([type=hidden]),textarea,[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only]';

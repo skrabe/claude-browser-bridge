@@ -59,6 +59,7 @@ async function browserRunMark() {
   if (runMark != null) return runMark;
   try {
     const v = (await chrome.storage.local.get(RUN_MARK_KEY))[RUN_MARK_KEY];
+    if (runMark != null) return runMark;
     if (typeof v === 'number') return (runMark = v);
     runMark = Date.now(); // first run ever — start the fence here
     await chrome.storage.local.set({ [RUN_MARK_KEY]: runMark });
@@ -68,6 +69,7 @@ async function browserRunMark() {
 // A new browser run: every id from the previous one is now meaningless and possibly reassigned.
 async function startBrowserRun() {
   runMark = Date.now();
+  for (const [id, agent] of agents) if (!agent.here) agents.delete(id);
   try { await chrome.storage.local.set({ [RUN_MARK_KEY]: runMark, [AGENT_TABS_KEY]: [] }); } catch {}
 }
 async function readAgentTabs() {
@@ -222,6 +224,7 @@ async function layoutSnapshot(ns) {
 importScripts('keeper.js');
 
 let letGo = null;
+let retry = 150;
 function connect() {
   if (port) return; // one native-messaging connection only — never spawn a second host
   try { port = chrome.runtime.connectNative(HOST); }
@@ -230,6 +233,8 @@ function connect() {
   const pieces = new Map();
   mine.onMessage.addListener(message => {
     clearTimeout(letGo);
+    letGo = null;
+    retry = 150;
     if (message?.piece === undefined) return onMessage(message, mine);
     const parts = pieces.get(message.key) || [];
     parts[message.piece] = message.text;
@@ -241,11 +246,12 @@ function connect() {
   mine.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     port = null;
-    clearTimeout(letGo);
-    letGo = setTimeout(() => {
+    letGo ??= setTimeout(() => {
+      letGo = null;
       for (const tabId of [...state.keys()]) detach(tabId).catch(() => {});
     }, 45_000);
-    setTimeout(connect, 150);
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 2, 10_000);
   });
 }
 connect();
@@ -3125,7 +3131,8 @@ async function dispatch(method, p) {
     case 'developer': {
       await need(p.tabId);
       const s = st(p.tabId);
-      if (p.on && !s.dev) {
+      const fresh = !!p.on && !s.dev;
+      if (fresh) {
         s.dev = { log: [], requests: new Map(), mocks: [] };
         s.consoleOn = true;
         await rawCmd({ tabId: p.tabId }, 'Network.enable', { maxPostDataSize: 65536, maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 }).catch(() => {});
@@ -3133,7 +3140,7 @@ async function dispatch(method, p) {
         await rawCmd({ tabId: p.tabId }, 'Runtime.setAsyncCallStackDepth', { maxDepth: 4 }).catch(() => {});
         for (const sessionId of s.frames.keys()) for (const name of ['Runtime.enable', 'Network.enable']) await rawCmd({ tabId: p.tabId, sessionId }, name).catch(() => {});
       }
-      return { on: !!s.dev, sequence: s.evSeq || 0 };
+      return { on: !!s.dev, sequence: s.evSeq || 0, fresh };
     }
     case 'developerLog': {
       const s = state.get(p.tabId);
@@ -3158,11 +3165,14 @@ async function dispatch(method, p) {
       await need(p.tabId);
       const s = st(p.tabId);
       if (!s.dev) throw new Error('developer mode is off');
-      s.dev.mocks = p.mocks;
+      s.dev.mocks = p.mocks.map(each => {
+        const known = each.id && s.dev.mocks.find(old => old.id === each.id);
+        return known ? { ...each, left: known.left, hits: known.hits } : each;
+      });
       const target = { tabId: p.tabId };
       if (p.mocks.length) await rawCmd(target, 'Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
       else await rawCmd(target, 'Fetch.disable').catch(() => {});
-      return { ok: true };
+      return { ok: true, mocks: s.dev.mocks };
     }
 
     case 'executeCdp': {

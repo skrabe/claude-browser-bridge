@@ -357,6 +357,14 @@ const nag = async context => {
     await page().run('pageReader.forgetVanished()');
   } catch {}
 };
+const keepingRest = async (work, rest) => {
+  try {
+    await work();
+  } catch (error) {
+    error.where?.rest.push(...rest);
+    throw error;
+  }
+};
 const interrupts = async context => {
   await nag(context);
   for (const watcher of context.watch) {
@@ -364,7 +372,12 @@ const interrupts = async context => {
     if (await sees(watcher.see)) {
       watcher.used++;
       context.log.push(`handled "${typeof watcher.see === 'string' ? watcher.see : say(watcher.see)}"`);
-      await steps(watcher.then, { ...context, watch: [], mute: true });
+      try {
+        await steps(watcher.then, { ...context, watch: [], mute: true });
+      } catch (error) {
+        if (error.where) error.where.interrupted = true;
+        throw error;
+      }
     }
   }
 };
@@ -752,12 +765,12 @@ const logic = {
     throw new Surprise('none of the expected cases appeared: ' + step.cases.map(each => J(each.see)).join(', '));
   },
   async each(step, context) {
-    await until(targetOf(step.on), step.secs || 2);
-    const found = await page().hands('ids', targetOf(step.on));
+    if (!step.rows) await until(targetOf(step.on), step.secs || 2);
+    const found = step.rows || (await page().hands('ids', targetOf(step.on)));
     const count = Math.min(found.length, step.max || 40);
     context.log.push(`each: ${count} of ${found.length} matches`);
     if (!count) return;
-    for (let index = 0; index < count; index++) await steps(bound(step.then, found[index]), { ...context, looping: true });
+    for (let index = 0; index < count; index++) await keepingRest(() => steps(bound(step.then, found[index]), { ...context, looping: true }), index + 1 < count ? [{ ...step, rows: found.slice(index + 1, count) }] : []);
   },
   async repeat(step, context) {
     const max = Math.min(step.times || step.max || 60, 500);
@@ -771,7 +784,8 @@ const logic = {
       }
       const now = async () => (await page().run('pageReader.mutations() + "|" + location.href + "|" + scrollY')) + '|' + (await page().mutationsInFrames().catch(() => ''));
       const before = await now();
-      await steps(step.then, { ...context, looping: true });
+      const left = max - round - 1;
+      await keepingRest(() => steps(step.then, { ...context, looping: true }), left > 0 ? [{ ...step, [step.times ? 'times' : 'max']: left }] : step.until ? [{ do: 'expect', see: step.until }] : []);
       let same = before === (await now());
       for (let wait100 = 0; same && wait100 < 10; wait100++) {
         await wait(100);
@@ -2286,6 +2300,7 @@ const choose = (options, wanted) => {
   const near = options.filter(option => plain(option.n).includes(plain(wanted)) || (plain(option.n).length > 2 && plain(wanted).includes(plain(option.n))));
   return near.length === 1 ? near[0] : null;
 };
+const holdsWords = (text, words) => new RegExp(`(?<![\\p{L}\\p{N}])${words.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(text);
 const tickOn = async (id, on, context, what) => {
   for (let attempt = 0; ; attempt++) {
     await pressSafely(id, context);
@@ -2308,7 +2323,7 @@ const fillField = async (field, wanted, context) => {
   if (field.t === 'choice') {
     const option = choose(field.o, value);
     if (!option) return 'open';
-    if (field.done && choose([{ n: field.v }], option.n)) return 'same';
+    if (field.done && choose(field.o, field.v)?.id === option.id) return 'same';
     const done = await noted(option.id, 'check', { to: true });
     await tickOn(option.id, true, context, `${field.q} = ${option.n}`);
     done();
@@ -2332,7 +2347,7 @@ const fillField = async (field, wanted, context) => {
     return on ? 'on' : 'off';
   }
   if (field.t === 'pick') {
-    if (field.v && field.v.toLowerCase().includes(value.toLowerCase())) return 'same';
+    if (field.v && holdsWords(field.v, value)) return 'same';
     const done = await noted(field.id, 'select', { text: value });
     await selectFrom(field.id, value, context);
     done();
@@ -2390,7 +2405,7 @@ const interview = async (step, context) => {
   const report = () => {
     if (filled.length) context.log.push('answered: ' + filled.map(([question, value]) => `${question} = ${value}`).join(' · '));
     if (skipped.size && step.next) context.log.push('left empty: ' + [...skipped].slice(0, 12).join(', '));
-    const unused = (step.answers || []).filter(answer => !used.has(answer.a) && !step.next);
+    const unused = (step.answers || []).filter(answer => !used.has(answer.q) && !step.next);
     if (unused.length) context.log.push('no field matched: ' + unused.map(answer => `"${answer.q}"`).join(', '));
   };
   let stuck = 0;
@@ -2437,7 +2452,7 @@ const interview = async (step, context) => {
           }
           continue;
         }
-        used.add(answer.a);
+        used.add(answer.q);
         if (!spent.has(answer.q) || spent.get(answer.q).a !== answer.a) spent.set(answer.q, { a: answer.a, on: field.q, where });
         const key = field.q + '\u0001' + field.t + '\u0001' + (field.id || '');
         if (settled.has(key)) continue;
@@ -2470,7 +2485,7 @@ const interview = async (step, context) => {
         left = false;
         continue;
       }
-      if (left || filled.length === earlier || !(step.answers || []).some(answer => !used.has(answer.a))) break;
+      if (left || filled.length === earlier || !(step.answers || []).some(answer => !used.has(answer.q))) break;
       left = true;
       const leaving = await watchTraffic();
       await page().chord('Tab');
@@ -2507,7 +2522,8 @@ const interview = async (step, context) => {
     const after = await aftermath(start);
     keep(context, met && { ...met, kind: 'click', effect: 'saved' });
     const lost = (await page().cursor()).boot !== start.cursor.boot;
-    const then = after.sent.length || lost ? await movedOn(step, before, bad, start, after.sent) : { sent: after.sent };
+    const heard = after.sent.length > 0 || lost;
+    const then = heard || before.asks.length ? await movedOn(step, before, bad, start, after.sent) : { sent: after.sent };
     recordSent(context, then.sent);
     answered(context, then.sent);
     if (then.stays) {
@@ -2521,8 +2537,9 @@ const interview = async (step, context) => {
       closeReceipt(context);
       const refused = then.sent.find(each => each.status >= 400);
       if (refused) throw Object.assign(new Surprise(`the server answered ${refused.status} to ${refused.text}; "${label}" was not pressed again`), { delivered: true });
-      if (step.until) throw Object.assign(new Surprise(`"${label}" was sent and answered, but ${J(step.until)} did not appear; it was not pressed again`), { delivered: true });
-      context.log.push(`"${label}" was sent and answered; the same form is still on screen, so it was not pressed again`);
+      const what = then.sent.length ? 'was sent and answered' : 'was pressed';
+      if (step.until) throw Object.assign(new Surprise(`"${label}" ${what}, but ${J(step.until)} did not appear; it was not pressed again`), { delivered: true });
+      context.log.push(`"${label}" ${what}; the same form is still on screen, so it was not pressed again`);
       return;
     }
     closeReceipt(context);
@@ -2624,7 +2641,10 @@ const steps = async (list, context) => {
       }
       if (inner.rowOf) await page().handsOn(inner.rowOf, 'settleRow').catch(() => {});
     } catch (error) {
-      if (error.where) error.where.rest.push(...list.slice(index + 1));
+      if (error.where) {
+        error.where.rest.push(...list.slice(error.where.interrupted ? index : index + 1));
+        error.where.interrupted = false;
+      }
       else error.where = { step, rest: list.slice(index + 1), delivered: !!error.delivered, refused: !!error.refused, trouble: error.trouble, doubt: error.doubt, fields: error.fields, proof: error.proof, half: error.half, held: error.held };
       throw error;
     }
