@@ -562,7 +562,7 @@
     return items.length > 1 && items.every(item => item.tagName === items[0].tagName) ? items : [];
   };
   const ownedBy = element => `${element.getAttribute('aria-controls') || ''} ${element.getAttribute('aria-owns') || ''}`.split(/\s+/).map(id => id && element.getRootNode().getElementById?.(id)).filter(Boolean);
-  const popupBy = element => [...ownedBy(element), element.nextElementSibling, ...[...element.children].slice(0, 8)].find(node => node && !SKIP_TAGS.has(node.tagName) && !node.closest('svg') && (node.matches('[role=listbox]') || /absolute|fixed/.test(styleOf(node).position)) && choicesIn(node).length > 1) || null;
+  const popupBy = element => [...ownedBy(element), element.nextElementSibling, ...[...element.children].slice(0, 8)].find(node => node && !SKIP_TAGS.has(node.tagName) && !node.closest('svg') && (node.matches('[role=listbox]') || /absolute|fixed/.test(styleOf(node).position) || (node.parentElement === element && DROP_CLASS.test(element.getAttribute('class') || '') && /menu|options|list|choices/i.test(node.getAttribute('class') || ''))) && choicesIn(node).length > 1) || null;
   const valueShown = (element, popup) => clean((popup && element.contains(popup) ? [...element.childNodes].filter(node => node !== popup).map(node => (node.nodeType === 3 ? node.nodeValue : node.nodeType === 1 ? gatherText(node) : '')).join(' ') : gatherText(element)).replace(DOWN, ' '));
   const isMarkedChoice = item => ['aria-selected', 'aria-checked'].some(name => item.getAttribute(name) === 'true') || ON_CLASS.test(item.getAttribute('class') || '');
   const dropdownOf = element => {
