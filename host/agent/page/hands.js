@@ -12,11 +12,17 @@
     const box = reachBox(element);
     return box.right > box.left && box.bottom > box.top;
   };
+  const rolls = element => {
+    for (let node = T.composedParent(element); node && !/^(BODY|HTML)$/.test(node.tagName); node = T.composedParent(node)) {
+      if ((node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(styleOf(node).overflowY)) || (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(styleOf(node).overflowX))) return true;
+    }
+    return false;
+  };
   const cutOff = element => {
     const root = element.ownerDocument.documentElement;
     const box = element.getBoundingClientRect();
     const view = element.ownerDocument.defaultView;
-    if (view && view.parent !== view && (box.bottom <= 0 || box.right <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2))) return true;
+    if (view && view.parent !== view && (box.bottom <= 0 || box.right <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
     let afloat = '';
     for (let node = element.type === 'range' ? T.composedParent(element) : element, climbs = 0; node && climbs < 12; node = T.composedParent(node), climbs++) {
       const style = styleOf(node);
@@ -114,6 +120,14 @@
   let released = null;
   let clicked = 0;
   let pressedLook = '';
+  let pressedNear = '';
+  let answeredPress = false;
+  const nearWords = node => {
+    const start = node.closest?.(CONTROL_SELECTOR) || node;
+    let around = start;
+    for (let climbs = 0; around.parentElement && around.parentElement !== around.ownerDocument.body && climbs < 8 && around.textContent.length < start.textContent.length + 20; climbs++) around = around.parentElement;
+    return around.textContent.slice(0, 4000);
+  };
   let pressSpot = [0, 0];
   const within = (box, [x, y]) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
   const editorOver = element => {
@@ -135,6 +149,7 @@
     if (hit?.isConnected && element.matches('canvas,video,svg') && styleOf(element).pointerEvents === 'none' && T.composedContains(hit, element)) return '';
     if (hit?.isConnected && T.composedContains(hit, element) && T.handsDown(element, hit) && within(element.getBoundingClientRect(), pressSpot)) return '';
     if (editorOver(element)) return '';
+    if (hit && !hit.isConnected && !clicked && (answeredPress === 'up' || (answeredPress === 'down' && nearWords(element) !== pressedNear))) return '';
     if (hit && !hit.isConnected && !clicked && pressedLook && element.outerHTML.includes(pressedLook)) return 'a spot that was just being redrawn';
     if (released) return element.getAttribute('aria-expanded') === 'true' ? '' : 'empty space';
     if (!hit?.isConnected || T.isCardVeil(hit, T.record(id)?.target?.deref() || element) || T.accepts({ element, target: T.record(id)?.target?.deref() }, hit) || (shadowOf(hit) && T.composedContains(hit, element))) return '';
@@ -164,8 +179,14 @@
       pressSpot = [event.clientX, event.clientY];
       pressedAt = down.getBoundingClientRect?.();
       pressedLook = down.outerHTML?.slice(0, 3000);
+      pressedNear = down.nodeType === 1 ? nearWords(down) : '';
       clicked = 0;
       released = null;
+      answeredPress = false;
+      setTimeout(() => (answeredPress ||= !down.isConnected && 'down'), 20);
+    }, { capture: true, passive: true });
+    view.addEventListener('pointerup', event => {
+      if (event.isTrusted && pressed?.deref()?.isConnected) answeredPress = 'up';
     }, { capture: true, passive: true });
     view.addEventListener('pointermove', () => moves++, { capture: true, passive: true });
     view.addEventListener('keydown', () => keys++, { capture: true, passive: true });
@@ -493,7 +514,8 @@
       const words = low(target.near);
       const score = textOf => list.map(item => [item, closeness(item.element, words, textOf)]).filter(entry => entry[1]);
       const beside = score();
-      const scored = beside.length ? beside : score(typedIn);
+      const held = beside.length ? beside : score(typedIn);
+      const scored = held.length || !list.some(item => item.element.getRootNode().host) ? held : score(node => gatherText(node, 1500));
       const nearest = Math.min(...scored.map(entry => entry[1].climbs));
       const level = scored.filter(entry => entry[1].climbs === nearest);
       const tight = level.filter(([, { node }]) => !level.some(([, other]) => other.node !== node && T.composedContains(node, other.node)));
@@ -623,7 +645,8 @@
         const outer = target.area && named.find(element => named.every(other => T.composedContains(element, other)));
         return (outer ? [outer] : named).map(element => ({ element, role: target.role, name: clip(titleOf(element) || clean(gatherText(element, 60)), 80) }));
       }
-      const all = controls();
+      const scope = /^(f\d+)?e\d+$/.test(target.in) && scopeFor(target.in);
+      const all = scope ? controls().filter(item => scope(item.element)) : controls();
       if (target.reads && target.text && !target.role && !all.some(item => plain(item.name) === plain(target.text))) {
         const titles = world().all.filter(element => element.matches(HEADINGS) && visible(element) && plain(element.innerText) === plain(target.text));
         if (titles.length) return narrow(titles.map(element => ({ element, role: 'heading', name: clip(clean(element.innerText), 80) })), target);
@@ -714,11 +737,17 @@
     list = list.filter(item => !(item.role === 'draggable' && list.some(other => other.role === 'clickable' && other !== item && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
     list = list.filter(item => !list.some(other => other !== item && T.composedContains(other.element, item.element) && plain(other.name) === plain(item.name) && (other.role !== 'clickable' || item.role === 'clickable')));
     list = list.filter(item => !(item.role === 'clickable' && list.some(other => other !== item && other.role !== 'clickable' && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
+    list = list.filter(item => item.element.tagName !== 'SELECT' || !list.some(other => drawnFor(item, other)));
     if (list.length > 1) {
       const reachable = list.filter(item => !isBuried(item.element));
       if (reachable.length) list = reachable;
     }
     return inOpened(list, target);
+  };
+  const drawnFor = (native, other) => {
+    if (other === native || other.element.tagName === 'SELECT' || !LISTS.has(other.role) || plain(other.name) !== plain(native.name)) return false;
+    const { nextElementSibling: next, parentElement: parent } = native.element;
+    return (!!next && T.composedContains(next, other.element)) || (!!parent && parent.querySelectorAll('select').length === 1 && parent.contains(other.element));
   };
   const openers = () => world().all.filter(element => element.matches('[aria-expanded=true]') && (roleOf(element) === 'combobox' || element.hasAttribute('aria-haspopup')));
   const offers = () => openers().flatMap(popupsOf).filter(visible);
@@ -756,6 +785,21 @@
     if (list.length < 2 || target.which != null) return list;
     const seen = list.filter(item => inSight(item.element));
     return seen.length === 1 && floats(seen[0].element) && list.every(item => item === seen[0] || !floats(item.element)) ? seen : list;
+  };
+  const NOTICE = /alert|toast|snack|notif|message|flash|growl/i;
+  const CLOSES = /^\W*(close|dismiss|x|×|✕|schlie(ß|ss)en|fermer|cerrar|chiudi|sluiten|zamknij|zatvori|stäng|luk)\b|^[×✕✖⨯]$/i;
+  const noticeOver = id => {
+    const element = alive(id);
+    const box = reachBox(element);
+    const hit = T.hitAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    let cover = null;
+    for (let node = hit; node?.nodeType === 1 && !T.composedContains(node, element); node = T.composedParent(node)) if (/^(fixed|absolute|sticky)$/.test(styleOf(node).position)) cover = node;
+    if (!cover || cover.matches('dialog,[role=dialog],[role=alertdialog]') || cover.querySelector('input,select,textarea,[role=dialog],[role=alertdialog]')) return null;
+    if (cover.offsetWidth * cover.offsetHeight > innerWidth * innerHeight * 0.3) return null;
+    const says = node => node.matches('[role=alert],[role=status],[aria-live]') || NOTICE.test(node.getAttribute('class') || '');
+    if (!says(cover) && ![...cover.querySelectorAll('*')].some(says)) return null;
+    const close = controls().find(item => T.composedContains(cover, item.element) && /^(button|clickable|link)$/.test(item.role) && (CLOSES.test(item.name) || (!item.name && /close|dismiss/i.test(item.element.getAttribute('class') || '' ))));
+    return { close: close ? idOf(close) : '' };
   };
   const FILE_WORDS = /^(choose|browse|select|upload|attach|add|pick|datei|odaberi|choisir|parcourir|elegir|scegli)?\W*(a |an |the |your )?(files?|datei(en)?|browse|durchsuchen|auswählen|datoteku|fichiers?|archivos?)\b.{0,20}$/i;
   const KNOWN_ROLE = /^(button|link|select|textbox|checkbox|radio|slider|file|menuitem|menuitemcheckbox|menuitemradio|tab|option|switch|combobox|searchbox|spinbutton|treeitem|canvas|video|audio|color|date|cell|clickable|draggable|drag handle|resize handle|right-click area|map|code editor|heading|img|image|alert|status|row|listitem|tooltip|progressbar|article|region|group|list|tree|tablist|tabpanel|alertdialog)$/;
@@ -983,7 +1027,7 @@
   const sees = condition => {
     if (typeof condition === 'string') condition = { text: condition };
         let holds = true;
-    if (condition.url) holds = location.href.includes(condition.url);
+    if (condition.url) holds = [condition.url, ...alternatives(condition.url)].some(part => location.href.includes(part));
     if (holds && condition.title) holds = [condition.title, ...alternatives(condition.title)].some(title => low(document.title).includes(low(title)));
     if (holds && (condition.role || condition.near || condition.id || condition.is || condition.in || condition.css)) {
       let found = [];
@@ -1001,7 +1045,10 @@
       const flat = text => ` ${low(text)} `.replace(/\s[^\p{L}\p{N}\s$€£+-]+(?=\s)/gu, ' ').replace(/\s+/g, ' ').trim();
       const page = low(pageText() + '\n' + [...document.querySelectorAll('textarea[readonly],input[readonly]')].filter(element => element.type !== 'password' && visible(element)).map(element => element.value).join('\n'));
       const wanted = [condition.text, ...alternatives(condition.text)];
-      holds = wanted.some(text => page.includes(low(text)) || (!!flat(text) && flat(page).includes(flat(text)))) || controls().some(item => wanted.some(text => low(text) && low(item.name).includes(low(text))));
+      const month = text => /^\p{L}+\.? \d{4}$/u.test(low(text));
+      const holdsMonth = (text, month) => text.split(month).slice(0, -1).some(before => !/\d(st|nd|rd|th|\.|º)?( of| de)? $/.test(before));
+      const within = (text, part) => (month(part) ? holdsMonth(text, low(part)) : text.includes(low(part)));
+      holds = wanted.some(text => within(page, text) || (!month(text) && !!flat(text) && flat(page).includes(flat(text)))) || controls().some(item => wanted.some(text => low(text) && within(low(item.name), text)));
     }
     return condition.gone ? !holds : holds;
   };
@@ -1352,6 +1399,10 @@
   };
   const matchOption = (options, wanted, textOf) => {
     const found = matchText(options, wanted, textOf);
+    if (!found.length) for (const each of alternatives(wanted)) {
+      const other = matchOption(options, each, textOf);
+      if (other.length) return other;
+    }
     const whole = found.length > 1 ? found.filter(option => textOf(option).split(/\s+[-–—|·:]\s+|\s*[()]\s*/).some(part => plain(part) === plain(wanted))) : [];
     return whole.length ? whole : found;
   };
@@ -1438,6 +1489,12 @@
     const before = cell.previousElementSibling;
     return !!before && before.checkVisibility({ visibilityProperty: true }) && (CELLS.has(before.getAttribute('role')) || styleOf(before).display === 'table-cell');
   };
+  const shortAddress = link => {
+    const own = link.origin === location.origin;
+    const whole = own ? link.pathname + link.search : link.href;
+    if (whole.length <= (own ? 400 : 200)) return whole;
+    return clip((own ? '' : link.origin) + link.pathname, 160) + (link.search ? '?…' : '');
+  };
   const laidOut = (root, links, keep) => {
     const lines = [''];
     const add = text => (lines[lines.length - 1] += text);
@@ -1472,7 +1529,7 @@
       else if (!/^inline$/.test(display)) add(' ');
       const inner = node.tagName === 'IFRAME' ? sameOriginDocument(node)?.body : null;
       for (const child of inner ? inner.childNodes : T.childrenOf(node)) visit(child);
-      if (links && node.tagName === 'A' && node.href) add(` <${node.origin === location.origin ? node.pathname + node.search : node.href}> `);
+      if (links && node.tagName === 'A' && node.href) add(` <${shortAddress(node)}> `);
       if (block || row) fresh();
       else if (!/^inline$/.test(display)) add(' ');
     };
@@ -1615,6 +1672,8 @@
     return !!element?.matches('input:not([readonly]),textarea:not([readonly])') || !!document.activeElement?.matches('input:not([readonly]),textarea:not([readonly]),[contenteditable=true]');
   };
   const showsChoice = (id, wanted) => {
+    const several = alternatives(wanted).map(each => showsChoice(id, each));
+    if (several.length) return several.includes(true) || (several.includes(null) ? null : false);
     let element;
     try {
       element = alive(id);
@@ -1641,7 +1700,7 @@
     });
   };
 
-  const DECLINE = /^(only necessary|necessary only|only essential|essential only|use (only )?(necessary|essential) cookies( only)?|(accept )?(only )?(necessary|essential)( cookies)?( only)?|(reject|decline)( all| optional| additional| non-essential| analytics| marketing| tracking| statistics| performance| advertising)?( cookies)?|refuse( all)?( cookies)?|deny( all)?|continue without accepting|(alle|optionale|nicht notwendige)?( ?cookies)? ?(ablehnen|verweigern)|alles ablehnen|ablehnen (und|&) schließen|(ablehnen|weiter) ohne (zustimmung|einwilligung)|weiter ohne (zustimmung|einwilligung|akzeptieren)|(nur|bara|kun|endast|solo|sólo|seulement|uniquement|alleen|tylko|samo|jen|pouze|len|csak|apenas|somente|numai|doar) (\S+ )?(notwendig|erforderlich|essen[tz]i|technisch|necess|nécess|necesar|noodzak|niezb|nužn|neophodn|obavezn|bitn|osnovn|nezbytn|nevyhnutn|szükség|nødvend|nödvänd)\S*( \S+){0,2}|(tout|tous) refuser|(je )?refuser?( tout)?( les cookies)?|refuser et fermer|continuer sans accepter( →)?|rechazar(las)?( todas?| todo)?( las cookies)?|solo (las )?(necesarias|necessari)|rifiuta( tutt[oi])?( i cookie)?|continua senza accettare|(alles |alle )?(cookies )?weigeren|alleen noodzakelijke( cookies)?|odrzuć( wszystkie)?|rejeitar( todos| tudo)?|avvis alle|afvis alle|neka alla|odbij(am|te)?( sve)?( kolačiće)?|ne (prihvaćam|prihvatam|slažem se)|samo (nužni|neophodni|obavezni)( kolačići)?|одбиј(ам|те)?( све)?|не прихватам|elutasítom|az összes elutasítása|odmítnout( vše)?|odmietnuť( všetko)?|respinge( tot)?|отхвърляне на всички|απόρριψη όλων|hylkää kaikki|tümünü reddet|reddet|отклонить( все)?|רק הכרחיות|דחה הכל|رفض( الكل)?|すべて拒否(する)?|拒否する|모두 거부|거부|全部拒绝|拒绝|zavrni( vse)?)$/i;
+  const DECLINE = /^(only necessary|necessary only|only essential|essential only|use (only )?(necessary|essential) cookies( only)?|(only )?(accept |allow )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|(reject|decline)( all| optional| additional| non-essential| analytics| marketing| tracking| statistics| performance| advertising)?( cookies)?|refuse( all)?( cookies)?|deny( all)?|continue without accepting|(alle|optionale|nicht notwendige)?( ?cookies)? ?(ablehnen|verweigern)|alles ablehnen|ablehnen (und|&) schließen|(ablehnen|weiter) ohne (zustimmung|einwilligung)|weiter ohne (zustimmung|einwilligung|akzeptieren)|(nur|bara|kun|endast|solo|sólo|seulement|uniquement|alleen|tylko|samo|jen|pouze|len|csak|apenas|somente|numai|doar) (\S+ )?(notwendig|erforderlich|essen[tz]i|technisch|necess|nécess|necesar|noodzak|niezb|nužn|neophodn|obavezn|bitn|osnovn|nezbytn|nevyhnutn|szükség|nødvend|nödvänd)\S*( \S+){0,2}|(tout|tous) refuser|(je )?refuser?( tout)?( les cookies)?|refuser et fermer|continuer sans accepter( →)?|rechazar(las)?( todas?| todo)?( las cookies)?|solo (las )?(necesarias|necessari)|rifiuta( tutt[oi])?( i cookie)?|continua senza accettare|(alles |alle )?(cookies )?weigeren|alleen noodzakelijke( cookies)?|odrzuć( wszystkie)?|rejeitar( todos| tudo)?|avvis alle|afvis alle|neka alla|odbij(am|te)?( sve)?( kolačiće)?|ne (prihvaćam|prihvatam|slažem se)|samo (nužni|neophodni|obavezni)( kolačići)?|одбиј(ам|те)?( све)?|не прихватам|elutasítom|az összes elutasítása|odmítnout( vše)?|odmietnuť( všetko)?|respinge( tot)?|отхвърляне на всички|απόρριψη όλων|hylkää kaikki|tümünü reddet|reddet|отклонить( все)?|רק הכרחיות|דחה הכל|رفض( الكل)?|すべて拒否(する)?|拒否する|모두 거부|거부|全部拒绝|拒绝|zavrni( vse)?)$/i;
   const DECLINE_BUT = /^(reject|decline|refuse|deny|odbij(te|am)?|odbaci(te)?|zavrnite|alle|ablehnen|refuser|rechazar|rifiuta|weiger|odrzuć|odmítnout)( \S+){0,2},? (but|except|osim|razen|außer|bis auf|sauf|excepto|salvo|tranne|behalve|oprócz|kromě)( \S+){0,3}$/i;
   const NO_THANKS = /^(no,? ?(thanks|thank you)|i (do not|don.t) (accept|agree|consent)|do not (accept|agree|consent)|disagree|nein,? ?danke|non,? ?merci|no,? ?gracias|no,? ?grazie|nee,? ?(bedankt|dank je)|nej ?tack|nej ?tak|nei ?takk|ne,? ?hvala|nie,? ?dziękuję)$/i;
   const STAY = /^(stay (signed|logged) in|keep me (signed|logged) in|continue session|extend( my)? session|stay connected|i'?m still here|yes, keep me signed in)$/i;
@@ -2315,7 +2374,17 @@
     const current = element.getAttribute('aria-current');
     return element.getAttribute('aria-selected') === 'true' || (!!current && current !== 'false') || / active| selected| current/.test(T.renderEntry({ element, role: kindOf(element) || 'clickable', name: '', record: { id } }, ''));
   };
-  const typedOk = (id, text) => {
+  const doubled = (value, text, old) => {
+    if (!text || !value.includes(text) || value === text) return false;
+    const rest = value.startsWith(text) ? value.slice(text.length) : '';
+    return (old.length > 2 && (rest === old || value === old + text)) || (rest.length > 2 && !/^0+$/.test(rest) && text.endsWith(rest));
+  };
+  let lastTyped = null;
+  const stillHolds = text => {
+    const field = lastTyped?.deref();
+    return !!field?.isConnected && clean(field.value ?? field.innerText).includes(clean(text));
+  };
+  const typedOk = (id, text, old = '') => {
     const squash = value => String(value ?? '').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
     let element;
     try {
@@ -2325,8 +2394,9 @@
     }
     const field = fieldIn(element) || element;
     const value = field.value ?? field.innerText;
+    lastTyped = new WeakRef(field);
     const active = field.getRootNode().activeElement;
-    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)) };
+    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)) };
   };
   const strayDay = (text, value) => {
     const wanted = dayOf(String(text))?.split('-').map(Number);
@@ -2365,10 +2435,12 @@
     const field = element.isContentEditable ? element : element.querySelector('[contenteditable=true],[contenteditable=""]');
     return field && !element.matches('input,textarea') ? 'rich' : '';
   };
-  const handOver = (kind, text) => {
+  const handOver = (kind, text, keyed) => {
     const parcel = new DataTransfer();
     if (text != null) parcel.setData('text/plain', text);
     const target = deepActive() || document.body;
+    const apple = /Mac/.test(navigator.platform);
+    if (keyed) target.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: !apple, metaKey: apple, bubbles: true, cancelable: true, composed: true }));
     const event = new ClipboardEvent(kind, { bubbles: true, cancelable: true, composed: true, clipboardData: parcel });
     target.dispatchEvent(event);
     return { taken: event.defaultPrevented, text: kind === 'copy' ? parcel.getData('text/plain') : undefined };
@@ -2563,8 +2635,8 @@
   globalThis.pageHands = {
     guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
-    timeParts, popupDue, frameIn, turnOffered, underList, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
-    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
+    timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
+    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
     intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount: () => [...document.querySelectorAll(CONTROL_SELECTOR)].filter(element => element.checkVisibility({ visibilityProperty: true })).length, bareCell, heir, isWriting, crossMenu, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),

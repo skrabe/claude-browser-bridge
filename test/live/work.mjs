@@ -303,7 +303,9 @@ reply = await act({ do: 'type', on: { text: 'Formula', role: 'textbox' }, text: 
 check('a formula field that draws its keys itself', /Plan finished/.test(reply.s) && /one at a time/.test(reply.s), reply);
 reply = await act({ do: 'type', on: { text: 'Country' }, text: 'India' }, { do: 'wait', secs: 0.5 });
 check('a field the page empties again is reported', /the page emptied/.test(reply.s), reply);
-reply = await act({ do: 'click', on: { text: 'Name box' } }, { do: 'press', key: 'x' }, { do: 'click', on: { role: 'grid', text: 'Sheet' }, at: [30, 12] }, { do: 'type', text: 'Item\tPieces' }, { do: 'js', code: 'return namebox.value' });
+reply = await act({ do: 'click', on: { text: 'Name box' } }, { do: 'press', key: 'x' }, { do: 'click', on: { role: 'grid', text: 'Sheet' }, at: [30, 12] }, { do: 'type', text: 'Item\tPieces' }, { do: 'wait', secs: 0.1 });
+check('a sheet that ignores typing stops the plan', /typing changed nothing/.test(reply.s), reply);
+reply = await act({ do: 'js', code: 'return namebox.value' });
 check('a block for a cell does not land in the field used before', /script: x\n/.test(reply.s + '\n'), reply);
 reply = await act({ do: 'scroll', to: 'top' }, { do: 'drag', on: { text: 'Block' }, by: [0, 420] }, { do: 'js', code: 'return block.offsetTop' });
 check('a drag that ends below the window goes the whole way', /script: 9[12]\d/.test(reply.s), reply);

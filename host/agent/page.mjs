@@ -124,6 +124,7 @@ export function createPage({ link, tabId, ids }) {
     try {
       return await link.call(method, { tabId, ...params }, { limit, again });
     } catch (error) {
+      if (error.code === 'late' && params.cdpMethod === 'Page.captureScreenshot') throw Object.assign(new Error('the browser draws no pictures right now, because its window is not being shown'), { fromPage: true, undrawn: true });
       const { pending } = error.code === 'late' ? await link.call('loadState', { tabId }, { limit: 1500 }).catch(() => ({})) : {};
       const real = pending ? coded('slow', `${pending.url} has not answered yet (${Math.round((Date.now() - pending.at) / 1000)} s so far) and goes on loading`)
         : link.epoch() !== epoch ? coded('restarted', 'the browser was closed and started again, so this tab is gone')
@@ -734,6 +735,7 @@ export function createPage({ link, tabId, ids }) {
     await loaded();
     return !(await isDeaf());
   };
+  let brisk = false;
   const press = async (id, options = {}) => {
     await withdraw();
     let moved = '';
@@ -742,7 +744,15 @@ export function createPage({ link, tabId, ids }) {
       const heardBefore = await heard();
       for (let attempt = 0; ; attempt++) {
         const start = await handsOn(id, 'presses', id);
-        await pressOnce(id, options);
+        try {
+          brisk = /being redrawn/.test(moved);
+          await pressOnce(id, options);
+        } catch (error) {
+          if (attempt && moved === 'empty space' && /no visible area|is gone from the page/.test(error.message)) return { moved, over: true };
+          throw error;
+        } finally {
+          brisk = false;
+        }
         if (!world && !attempt) await listened(heardBefore, 'presses');
         const stray = options.at || options.option !== undefined || /^(right|middle)$/.test(options.button) ? '' : await handsOn(id, 'strayed', id, start).catch(() => '');
         if (!stray) return attempt ? { moved } : undefined;
@@ -822,8 +832,8 @@ export function createPage({ link, tabId, ids }) {
       sending = { at: Date.now(), what: button === 'right' ? 'contextmenu' : button === 'middle' ? 'auxclick' : 'click', inner };
       const down = mouse('mousePressed', x, y, { button, buttons: button === 'right' ? 2 : button === 'middle' ? 4 : 1, force: 0.5, clickCount: click, modifiers });
       down.catch(() => {});
-      const calm = await unhurried();
-      const held = calm ? hand.hold() : between(42, 78);
+      const calm = !brisk && (await unhurried());
+      const held = brisk ? between(10, 20) : calm ? hand.hold() : between(42, 78);
       if (calm && button === 'left' && Math.random() < 0.5) {
         await wait(held * 0.3);
         x += between(-0.8, 0.8);

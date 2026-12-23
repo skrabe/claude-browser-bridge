@@ -34,6 +34,7 @@
     everPassword: new WeakSet(),
     observedRoots: new WeakSet(),
     journal: [],
+    restyled: new Set(),
     mutations: 0,
     listenedAt: -1,
     lastMutation: performance.now(),
@@ -96,7 +97,8 @@
       ticks.since = now;
     }
     let news = false;
-    for (const { target, addedNodes, removedNodes } of mutations) {
+    for (const { target, addedNodes, removedNodes, attributeName } of mutations) {
+      if (/^(style|src|srcset|transform|d|x|y|cx|cy)$/.test(attributeName) && !(ticks.before.get(target) > 6) && !(ticks.counts.get(target) > 40) && store.restyled.size < 60) store.restyled.add(target);
       const count = (ticks.counts.get(target) || 0) + 1;
       ticks.counts.set(target, count);
       if (addedNodes.length + removedNodes.length || (count <= 12 && !(ticks.before.get(target) > 12))) news = true;
@@ -1608,14 +1610,66 @@
     if (record.role === 'heading') return clean(element.innerText).slice(0, 60) === clean(record.name).slice(0, 60) ? element : null;
     return record.role === 'scroll' || roleOf(element) === record.role || (record.role === 'clickable' && !roleOf(element)) ? element : null;
   };
+  const lostTwin = (role, name, row, since) => {
+    const found = [...store.records.values()].filter(other => other.role === role && other.name === name && other.row === row && other.seen >= since && isOrphan(other));
+    return found.length === 1 ? found[0] : null;
+  };
+  const passedOn = entries => {
+    const moved = new Map();
+    const recordAt = entry => store.byElement.get(entry.element);
+    const changed = entries.filter(entry => {
+      const known = recordAt(entry);
+      return known?.name && !known.replacedBy && known.role === entry.role && !FIELD_ROLES.has(entry.role) && !/^(scroll|heading|draggable)$/.test(known.role) && entry.name && entry.name !== known.name;
+    });
+    const rows = new Map();
+    const rowAt = entry => rows.get(entry) ?? rows.set(entry, rowContext(entry.element, entry.name)).get(entry);
+    for (const role of new Set(changed.map(entry => entry.role))) {
+      const shifted = changed.filter(entry => entry.role === role);
+      const added = entries.filter(entry => entry.role === role && entry.name && !recordAt(entry) && shifted.some(other => recordAt(other).name === entry.name && recordAt(other).row === rowAt(entry)));
+      const lost = shifted.map(entry => lostTwin(role, entry.name, rowAt(entry), recordAt(entry).seen)).filter(Boolean);
+      if (!added.length && !lost.length) continue;
+      const records = [...shifted.map(recordAt), ...lost];
+      const places = [...shifted, ...added];
+      if (new Set(records.map(record => record.name)).size < records.length || new Set(places.map(entry => entry.name)).size < places.length) continue;
+      const heirs = places.map(entry => [entry, records.find(record => record.name === entry.name && record.row === rowAt(entry))]).filter(([, record]) => record);
+      const claimed = new Set(heirs.map(([, record]) => record));
+      const before = new Map(places.map(entry => [entry, recordAt(entry)]));
+      for (const [entry, record] of heirs) {
+        const old = before.get(entry);
+        moved.set(entry.element, record);
+        if (old && !claimed.has(old)) {
+          unindex(old);
+          old.replacedBy = { row: entry.name, name: entry.name };
+        }
+      }
+      for (const entry of places) if (!moved.has(entry.element) && claimed.has(before.get(entry))) moved.set(entry.element, null);
+    }
+    return moved;
+  };
+  const mayHavePassed = (record, element, name) => {
+    if (!record.name || !name || name === record.name || FIELD_ROLES.has(record.role) || /^(scroll|heading|draggable)$/.test(record.role)) return false;
+    if (lostTwin(record.role, name, rowContext(element, name), record.seen)) return true;
+    return [...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && nameOf(other, record.role) === record.name && rowContext(other, record.name) === record.row && (!store.byElement.has(other) || store.byElement.get(other).name !== record.name));
+  };
+  const readAgain = () => {
+    store.reads++;
+    assignIds(settleReach(scan({})).kept);
+  };
   const assignIds = (entries, partial) => {
     const fresh = [];
+    for (const entry of entries) entry.name ??= nameOf(entry.element, entry.role);
+    const moved = partial ? new Map() : passedOn(entries);
+    for (const [element, record] of moved) {
+      store.byElement.delete(element);
+      if (!record) continue;
+      unindex(record);
+      store.byElement.set(element, record);
+    }
     const same = new Map();
-    for (const { element, role, name } of entries) if (FIELD_ROLES.has(role)) same.set(role + (name ?? nameOf(element, role)), (same.get(role + (name ?? nameOf(element, role))) || 0) + 1);
+    for (const { role, name } of entries) if (FIELD_ROLES.has(role)) same.set(role + name, (same.get(role + name) || 0) + 1);
     entries.forEach((entry, order) => {
       const { element } = entry;
-      const name = entry.name ?? nameOf(element, entry.role);
-      entry.name = name;
+      const { name } = entry;
       const href = element.getAttribute('href') || '';
       const row = entry.role === 'draggable' ? '' : rowContext(element, name);
       entry.row = row;
@@ -2046,12 +2100,18 @@
       const { out, added, removed } = diffLines(before, all, Math.abs(scroll - store.lastScroll) > 4);
       if (!added && !removed) {
         mode = 'same';
-        body = [back ? '(the dialog is closed; the page is as it was before)' : '(nothing on screen changed)'];
+        const redrawn = !back && [...store.restyled].some(element => {
+          if (!element.isConnected || /^(HTML|BODY|INPUT|TEXTAREA|SELECT|BUTTON)$/.test(element.tagName) || !element.checkVisibility()) return false;
+          const box = intersect(boxOf(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+          return widthOf(box) * heightOf(box) > 2500;
+        });
+        body = [back ? '(the dialog is closed; the page is as it was before)' : redrawn ? '(no text or control on screen changed, but something moved or was redrawn; see:true shows it)' : '(nothing on screen changed)'];
       } else if (out.join('\n').length < body.join('\n').length * 0.85) {
         mode = 'delta';
         body = (back ? ['(the dialog is closed; changes against the page before it opened)'] : []).concat(out, tail.filter(line => !store.lastTail.includes(line)));
       }
     }
+    store.restyled.clear();
     store.lastLines = all;
     store.lastTail = tail;
     store.lastScroll = scroll;
@@ -2081,12 +2141,17 @@
     const label = `${id} (${record.role} ${quote(record.name, 50)})`;
     if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
     if (!element?.isConnected) {
-      store.reads++;
-      const result = scan({});
-      assignIds(settleReach(result).kept);
+      readAgain();
+      if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
       element = record.element.deref();
       if (!element?.isConnected) throw new Error(`${label} is gone from the page`);
       return element;
+    }
+    cache = newCache();
+    if (mayHavePassed(record, element, nameOf(element, record.role))) {
+      readAgain();
+      if (record.replacedBy) throw new Error(`${label} is gone, its place was taken by ${quote(record.replacedBy.row, 50)}`);
+      return record.element.deref();
     }
     if (record.role !== 'scroll' && record.role !== 'heading' && record.row && !element.isContentEditable && !element.matches(CODE_BOX)) {
       cache = newCache();
@@ -2098,7 +2163,9 @@
       const [short, long] = [row || '', record.row].map(text => text.replace(/…$/, '')).sort((one, other) => one.length - other.length);
       if (short.length >= 12 && long.startsWith(short) && !/[\p{L}\p{N}]/u.test(long[short.length] || ' ')) return element;
       const moved = row !== record.row && repeats(element) && !isEdited(record, row, element, name);
-      if (row && moved && letters(name) !== letters(record.name)) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
+      const wordy = text => letters(text).replace(/\d+/g, '#');
+      const counts = /\p{L}/u.test(name) && wordy(name) === wordy(record.name) && ![...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && wordy(nameOf(other, record.role)) === wordy(name));
+      if (row && moved && !counts && letters(name) !== letters(record.name)) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
       if (row && moved && (element.getAttribute('href') || '') !== record.href) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
       const twins = () => [...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && nameOf(other, record.role) === record.name && other.checkVisibility());
       if (row && moved && row !== record.told && !record.href && twins()) {
@@ -2315,7 +2382,21 @@
       },
       idFor: (element, role, name, target, alone) => {
         if (element.ownerDocument !== document) observe(element.ownerDocument);
-        const known = store.byElement.get(element);
+        let known = store.byElement.get(element);
+        if (known && !known.replacedBy && known.role === role && mayHavePassed(known, element, nameOf(element, role))) {
+          readAgain();
+          known = store.byElement.get(element);
+        }
+        if (known && !known.replacedBy && known.role === role && known.row && known.name !== name && known.name !== nameOf(element, role)) {
+          try {
+            resolve(known.id);
+          } catch (error) {
+            if (!/ was reused for /.test(error.message)) throw error;
+            unindex(known);
+            known.replacedBy = { row: rowContext(element, nameOf(element, role)) || name, name };
+            store.byElement.delete(element);
+          }
+        }
         if (known && !known.replacedBy && known.role === role) return known.id;
         const entry = { element, role, name, target };
         assignIds([entry], !alone);

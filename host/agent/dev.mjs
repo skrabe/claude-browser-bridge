@@ -551,7 +551,7 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
     }
     await page.wake();
     let kind = 'png';
-    const { data } = await page.cdp('Page.captureScreenshot', { format: 'png', ...(clipArea ? { clip: clipArea, captureBeyondViewport: true } : {}) }, undefined, { limit: 5000 }).catch(async error => {
+    const { data } = await page.cdp('Page.captureScreenshot', { format: 'png', ...(clipArea ? { clip: clipArea, captureBeyondViewport: true } : {}) }, undefined, { limit: clipArea ? 5000 : 2000 }).catch(async error => {
       if (clipArea) throw error;
       kind = 'jpg';
       return { data: await page.screenshot() };

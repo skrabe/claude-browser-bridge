@@ -12,6 +12,8 @@ const check = (name, holds, detail = '') => {
 
 for (const tool of TOOLS) check(`${tool.name}: its description is short enough for every client`, tool.description.length <= LONGEST, tool.description.length);
 
+check('only the two tools that just read call themselves read-only', TOOLS.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name).join() === 'find,look');
+
 const untyped = [];
 const walk = (schema, path) => {
   if (!schema || typeof schema !== 'object') return;

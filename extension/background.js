@@ -308,6 +308,21 @@ function dialogError(d) {
   e.dialogOpen = d;
   return e;
 }
+const BLOCKED_FRAME = /about:blank#blocked/;
+const emptyBlockedFrames = (tabId) => chrome.scripting.executeScript({
+  target: { tabId, allFrames: true },
+  func: async () => {
+    const roots = [document];
+    for (const root of roots) for (const element of root.querySelectorAll('*')) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (!element.matches('iframe[src]')) continue;
+      let kind = '';
+      try { kind = new URL(element.getAttribute('src'), document.baseURI).protocol; } catch {}
+      if (!/^(https?|about|blob|data|javascript):$/.test(kind)) element.src = 'about:blank';
+    }
+    await new Promise((done) => setTimeout(done, 150));
+  },
+}).catch(() => {});
 function rawCmd(dbg, method, params = {}) {
   if (dbg.tabId != null && LEAVES_PAGE.test(method)) st(dbg.tabId).leavingTs = Date.now();
   const all = dbg.tabId != null ? state.get(dbg.tabId) : null;
@@ -325,13 +340,15 @@ function rawCmd(dbg, method, params = {}) {
     const flying = all ? (all.flying ||= new Set()) : null;
     const fail = trouble => { flying?.delete(fail); rej(coded(trouble?.code || 'detached', trouble?.text || 'the debugger was detached')); };
     flying?.add(fail);
-    chrome.debugger.sendCommand(dbg, method, params, (result) => {
+    const send = again => chrome.debugger.sendCommand(dbg, method, params, (result) => {
       const problem = chrome.runtime.lastError?.message;
+      if (BLOCKED_FRAME.test(problem) && !again && dbg.tabId != null) return void emptyBlockedFrames(dbg.tabId).then(() => send(true));
       flying?.delete(fail);
       if (!problem) return res(result);
       if (/not attached|Detached while/i.test(problem)) { if (all) all.attached = false; return rej(coded('detached', problem)); }
       rej(new Error(problem));
     });
+    send(false);
   });
   if (!s) return sent;
   return new Promise((res, rej) => {
@@ -462,7 +479,13 @@ function attach(tabId) {
       if (chrome.runtime.lastError) {
         // a racing attach already won — treat as attached, not an error
         if (s.attached || /already attached/i.test(chrome.runtime.lastError.message)) { s.attached = true; return res(); }
-        return rej(new Error(chrome.runtime.lastError.message));
+        const refused = chrome.runtime.lastError.message;
+        if (BLOCKED_FRAME.test(refused) && !s.emptied) {
+          s.emptied = true;
+          await emptyBlockedFrames(tabId);
+          return attach(tabId).then(res, rej).finally(() => { s.emptied = false; });
+        }
+        return rej(new Error(refused));
       }
       s.attached = true; s.paused = false;
       if (ownerOf(tabId)[0]) chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
@@ -1400,6 +1423,10 @@ async function setHandoff({ tabId, ask, on, back, watch }) {
   if (group && hand.title != null && ![...handoffs.values()].some(each => each.groupId === group.id)) await chrome.tabGroups.update(group.id, { color: hand.color, title: hand.title }).catch(() => {});
   await chrome.action.setBadgeText({ text: handoffs.size ? String(handoffs.size) : '' });
   if (!handoffs.size) await chrome.action.setTitle({ title: 'Better Claude in Chrome' });
+  if ((await chrome.runtime.getPlatformInfo().catch(() => null))?.os === 'linux') {
+    await chrome.notifications?.create(note, { type: 'basic', iconUrl: HAND_ICON, title: 'Back with the agent', message: ask || hand.ask || '', silent: true }).catch(() => {});
+    await new Promise(done => setTimeout(done, 300));
+  }
   await chrome.notifications?.clear(note).catch(() => {});
   if (back && hand.shown && hand.back) {
     const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);

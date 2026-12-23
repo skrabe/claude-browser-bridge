@@ -101,6 +101,7 @@ const file = await hand.act([{ do: 'js', code: '"/etc/hostname"', as: 'f' }, { d
 check('nor the name of a file to upload', /cannot come from a page/.test(file.text), file.text);
 
 const rude = net.createConnection(lab.sock);
+rude.on('error', () => {});
 await new Promise(done => rude.once('connect', done));
 rude.write(Buffer.from('ffffffff00', 'hex'));
 rude.write('GET / HTTP/1.1\r\n\r\n');
