@@ -329,7 +329,7 @@ export function makeBrowser(callHost, tabId, abort = { aborted: false }, secrets
       }
       const secs = Math.round(budget / 1000) + 's';
       if (last) throw new Error(`${describeSteps(this.steps)} stayed ${!last.vis ? 'hidden' : 'disabled'} for ${secs} (${describeMatch(last)})${!last.vis ? '' : ' — it is disabled; complete whatever enables it first'}`);
-      throw new Error(`${describeSteps(this.steps)} matched no element in ${secs} — check the name with read_page/find, or pass {timeoutMs} for a slow page (use .count() to test for existence without waiting)`);
+      throw new Error(`${describeSteps(this.steps)} matched no element in ${secs} — check the name with look or find, or pass {timeoutMs} for a slow page (use .count() to test for existence without waiting)`);
     }
     async waitFor(o = {}) { const state = o.state || 'visible'; const deadline = Date.now() + Math.min(o.timeoutMs || 15000, 60000); while (Date.now() < deadline) { const g = await resolveGlobal(this.steps); const t = g[0]; const ok = state === 'attached' ? !!t : state === 'detached' ? !t : state === 'visible' ? (t && t.vis) : state === 'hidden' ? (!t || !t.vis) : !!t; if (ok) return; await settle(deadline); } throw new Error('waitFor(' + state + ') timed out'); }
     async textContent(o = {}) { const t = await this._one(false, o.timeoutMs); return evalIn('text', { steps: this._q, i: t.i, kind: 'text' }, t.sessionId); }
@@ -414,7 +414,7 @@ export function makeBrowser(callHost, tabId, abort = { aborted: false }, secrets
     getByLabel: (text, o) => rootLoc({ by: 'label', text: reWrap(text), exact: (o || {}).exact }),
     getByPlaceholder: (text, o) => rootLoc({ by: 'placeholder', text: reWrap(text), exact: (o || {}).exact }),
     getByTestId: (testId) => rootLoc({ by: 'testid', testId }),
-    // A ref from read_page/dom_query/find, as a locator. Resolved once, here, and then found by CSS,
+    // A ref from look or find, as a locator. Resolved once, here, and then found by CSS,
     // so it behaves like any other locator (auto-waits, crosses same-origin frames).
     ref: async (ref) => rootLoc({ by: 'css', selector: (await callHost('markRef', { tabId, ref: String(ref) })).selector }),
     locator: (selector) => rootLoc({ by: 'css', selector }),

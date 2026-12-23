@@ -517,7 +517,7 @@ function refNode(tabId, ref) {
   // A CSS selector passed as a ref is a natural slip (the agent just used it as `selector`); say so
   // rather than send it off to re-read the page.
   if (n == null && /^[#.\[]|[\s>:=]/.test(String(ref))) throw new Error(`"${ref}" looks like a CSS selector, not a ref — pass it as selector:${JSON.stringify(String(ref))}`);
-  if (n == null) throw new Error(`unknown ref "${ref}" — take a fresh read_page/dom_query`);
+  if (n == null) throw new Error(`unknown ref "${ref}" — look at the page again`);
   return n; // { backendNodeId, sessionId }
 }
 async function objectFor(dbg, backendNodeId) {
@@ -582,7 +582,7 @@ async function measureNode(tabId, backendNodeId, sessionId) {
 async function absCenter(tabId, backendNodeId, sessionId) {
   await cmd(dbgOf(tabId, sessionId), 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
   const b = await nodeBox(tabId, backendNodeId, sessionId, 'content');
-  if (!b) throw new Error('element has no layout box (display:none or detached) — take a fresh read_page');
+  if (!b) throw new Error('element has no layout box (display:none or detached) — look at the page again');
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 }
 
@@ -772,7 +772,7 @@ async function fillField(tabId, dbg, objectId, backendNodeId, sessionId, value, 
   if (!info.text) {
     const r = await cmd(dbg, 'Runtime.callFunctionOn', { objectId, returnByValue: true, functionDeclaration: SET_VALUE_FN, arguments: [{ value }] });
     const v = r.result?.value || {};
-    if (v.notField) throw new Error(`fill: the target is a <${v.notField}>, not a field — target the input, textarea, select or editable region itself (read_page lists them; refs inside an iframe carry frame:true)`);
+    if (v.notField) throw new Error(`fill: the target is a <${v.notField}>, not a field — target the input, textarea, select or editable region itself`);
     return v;
   }
   // Caret into the field with a real click when it is on screen; otherwise focus it directly.
@@ -1228,7 +1228,7 @@ function isPrivateHost(host) {
   return false;
 }
 
-const challengeNext = (challenge) => challenge.blocking ? 'an anti-bot check is blocking this page — attempts through the normal browser UI are authorized for the user task unless they said otherwise; verify clearance, and use challenge_wait if you cannot complete it or the user wants to handle it; do not repeat failed attempts' : 'the page embeds a challenge widget but is not blocked; carry on and handle verification only if requested';
+const challengeNext = (challenge) => challenge.blocking ? 'a bot check is blocking this page; a simple tick box may be clicked, anything harder is for the user (handoff); do not repeat failed attempts' : 'the page embeds a challenge widget but is not blocked; carry on and handle verification only if requested';
 async function handle(method, p) {
   // Load new extension code without a trip to chrome://extensions (development: setup and tests).
   if (method === 'reloadExtension') { setTimeout(() => chrome.runtime.reload(), 50); return { ok: true, version: chrome.runtime.getManifest().version }; }
@@ -1417,7 +1417,7 @@ async function dispatch(method, p) {
       const token = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const r = await cmd(dbg, 'Runtime.callFunctionOn', { objectId, returnByValue: true, arguments: [{ value: token }],
         functionDeclaration: 'function(t){ const el = this.nodeType === 3 ? this.parentElement : this; if (!el || !el.setAttribute) return null; if (!el.hasAttribute("data-cbb-ref")) el.setAttribute("data-cbb-ref", t); return el.getAttribute("data-cbb-ref"); }' });
-      if (!r.result?.value) throw new Error(`ref "${p.ref}" is not an element a script can target — take a fresh read_page`);
+      if (!r.result?.value) throw new Error(`ref "${p.ref}" is not an element a script can target — look at the page again`);
       return { selector: `[data-cbb-ref="${r.result.value}"]` };
     }
 
@@ -1444,9 +1444,9 @@ async function dispatch(method, p) {
         // simply has no live document until something wakes it.
         const fresh = await chrome.tabs.get(p.tabId).catch(() => null);
         if (fresh?.discarded || fresh?.status === 'unloaded') {
-          throw new Error('that tab is discarded (Chrome unloaded it to save memory), so it has no page to read yet — reload it first, or tab_claim it');
+          throw new Error('that tab is discarded (Chrome unloaded it to save memory), so it has no page to read yet — take it over first (open {find:"its title"})');
         }
-        throw new Error('could not read that tab without claiming it (' + e.message + ') — the page may still be loading, or be a restricted origin; tab_claim gives full access');
+        throw new Error('could not read that tab without claiming it (' + e.message + ') — the page may still be loading, or be a restricted origin; open {find:"its title"} takes it over and gives full access');
       }
       return { peek: true, ...(res?.result || {}), tabGroup: t.groupId != null && t.groupId !== -1 ? (await chrome.tabGroups.get(t.groupId).catch(() => null))?.title || null : null };
     }
@@ -1553,7 +1553,7 @@ async function dispatch(method, p) {
     case 'getDialog': { return { dialog: state.get(p.tabId)?.dialog || null }; }
 
     case 'closeAgentTab': {
-      if (!(await isAgentTab(p.tabId))) throw new Error('refusing to close a tab the agent did not open, or that a page opened outside an agent action — use tab_release to hand it back');
+      if (!(await isAgentTab(p.tabId))) throw new Error('refusing to close a tab the agent did not open, or that a page opened outside an agent action — use release to hand it back');
       await detach(p.tabId).catch(() => {});
       await chrome.tabs.remove(p.tabId);
       await forgetAgentTab(p.tabId);
