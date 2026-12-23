@@ -19,6 +19,9 @@ export const pages = {
   moved: `<title>Moved</title><main id=m></main><button onclick="n+=2;draw()">More</button><script>let n=7;function draw(){m.innerHTML='<div><button data-n='+n+'>Friends '+n+'</button><button>Work 3</button></div>'}draw()</script>`,
   sessions: `<title>Sessions</title><style>.row{border:1px solid;cursor:auto}.sum{cursor:pointer;padding:6px;display:flex;gap:8px}</style><main><h2>Security</h2><h3>Sessions</h3><div class=list>${['Chrome on Mac', 'Safari on iPhone', 'Edge on Windows', 'Chrome on Linux'].map(name => `<div class=row><div class=sum data-do=open data-n="${name}"><div>▣</div><div><div>${name}</div><div>Austin, TX, US · 2w ago</div></div><button data-do=revoke>Revoke access</button></div></div>`).join('')}</div><p id=out></p></main><script>document.addEventListener('click',e=>{const t=e.target.closest('[data-do]');if(t)out.textContent+=t.dataset.do+' '+(t.dataset.n||'')+'; '})</script>`,
   contact: `<title>Invoice</title><main><h1>New invoice</h1><form><div><div>To *</div><div><input id=to placeholder="Search contacts..."></div></div><div><div>Title</div><div><input id=ti placeholder="Optional title"></div></div></form></main>`,
+  crumbs: `<title>Crumbs</title><nav><button onclick="out.textContent='nav'">Issues 57</button><button>Boards</button></nav><main><button onclick="out.textContent='crumb'">Issues</button><h1>Issue 5</h1><button onclick="dlg.hidden=false">Add tag</button><p id=out></p></main><div id=dlg hidden style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name"><button>Store</button></div>`,
+  wiped: `<title>Wiped</title><h1>Tags</h1><p id=out></p><div id=app></div><script>let open=false;function draw(){app.innerHTML='<button onclick="open=true;draw()">New tag</button>'+(open?'<div style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name" oninput="clearTimeout(window.z);z=setTimeout(draw,30)"><button onclick="out.textContent+=t.value?t.value+\\' \\':\\'none \\';open=false;draw()">Store</button></div>':'')}draw()</script>`,
+  records: `<title>Records</title><h1>Records</h1><div id=app></div><script>const held={A:'Annual',B:'Pre-Op'};let at='';function draw(){app.innerHTML=Object.keys(held).map(k=>'<button onclick="at=\\''+k+'\\';draw()">Edit '+k+'</button>').join('')+(at?'<div><label>Tags <input id=g value="'+held[at]+'"></label><button onclick="held[at]=g.value;at=\\'\\';draw()">Store</button></div>':'')}draw()</script>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -88,5 +91,22 @@ export const cases = [
   ['form finds a field by the words above it when its name is only a hint', 'contact', async ({ act, js, ok }) => {
     const reply = await act({ do: 'form', answers: [{ q: 'To', a: 'Cloud' }, { q: 'Title', a: 'Work' }] });
     ok('filled', (await js('to.value + ti.value')) === 'CloudWork', reply.s);
+  }],
+  ['a name inside a region is looked for there, whatever matches better elsewhere', 'crumbs', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'click', on: { text: 'Issues', role: 'button', in: 'nav' } });
+    ok('nav', (await js('out.textContent')) === 'nav', reply.s);
+  }],
+  ['reading main under a dialog reads main alone', 'crumbs', async ({ act, ok }) => {
+    const reply = await act({ do: 'click', on: 'Add tag' }, { do: 'read', on: 'main' });
+    const read = /- main: ([^]*?)\n\(t/.exec(reply.s)?.[1] || '';
+    ok('only main', /Issue 5/.test(read) && !/Boards|Tag name/.test(read), reply.s);
+  }],
+  ['text a redraw wiped is put back before the press, in a dialog that is not marked as one', 'wiped', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'click', on: 'New tag' }, { do: 'type', on: 'Tag name', text: 'Blue' }, { do: 'js', code: 'draw()' }, { do: 'click', on: 'Store' });
+    ok('kept', !/none/.test(await js('out.textContent')), reply.s);
+  }],
+  ['the same field of two records is told apart', 'records', async ({ act, ok }) => {
+    const reply = await act({ do: 'click', on: 'Edit A' }, { do: 'type', on: 'Tags', text: 'Annual, Seen' }, { do: 'click', on: 'Store' }, { do: 'click', on: 'Edit B' }, { do: 'type', on: 'Tags', text: 'Pre-Op, Seen' }, { do: 'click', on: 'Store' });
+    ok('two', /Tags: Annual -> Annual, Seen/.test(reply.s) && /Tags: Pre-Op -> Pre-Op, Seen/.test(reply.s), reply.s);
   }],
 ];

@@ -1723,8 +1723,10 @@ const noteChange = (context, id, before, now, kind) => {
   if (!before || !now || before.key !== now.key || (before.value === now.value && before.whole === now.whole)) return;
   const { notes } = page();
   const key = `${here().tab} ${page().doc()} ${now.url} ${now.key}`;
-  const old = context.changes.get(key);
+  const past = context.changes.get(key);
+  const old = past && (past.drawn === before.drawn || past.value === before.value) ? past : null;
   context.changes.delete(key);
+  if (past && !old) context.changes.set(`${key} ${context.changes.size} ${past.drawn}`, past);
   const from = old?.from ?? before.value;
   if (from !== now.value) context.changes.set(key, { ...now, id, from, tab: here().tab, doc: page().doc() });
   if (!/^(toggle|select|pick)$/.test(now.kind) || now.row || !/^(check|select|click)$/.test(kind)) return;
@@ -1754,9 +1756,8 @@ const changesNow = async (context, screen) => {
   const lines = [];
   for (const each of context.changes.values()) {
     if (each.tab === here().tab && page() && page().doc() === each.doc) {
-      let now = await faceOf(each.id, each.picks);
-      if (!now && each.name && each.kind !== 'text') now = await page().hands('faceNamed', each.name, each.kind).then(face => face && { ...face, key: each.key }).catch(() => null);
-      if (now?.key === each.key && now.url === each.url) Object.assign(each, { value: now.value, whole: now.whole });
+      const now = await faceOf(each.id, each.picks);
+      if (now?.key === each.key && now.url === each.url && now.drawn === each.drawn) Object.assign(each, { value: now.value, whole: now.whole });
       if (each.value === each.from) continue;
     }
     const at = each.kind === 'text' && screen ? screen.indexOf(`[${each.id}] `) : -1;
@@ -2030,7 +2031,7 @@ const act = async (kind, id, step, context, bad, met) => {
   if (context.open.slipped && context.next && !QUIET.test(context.next.do) && !after.moved && !after.sent.length) throw Object.assign(new Surprise(`the click on ${say(targetOf(step.on))} may have missed, and the next step would change something. Check on the screen whether it did its work`), { delivered: true });
   if (state && !state.once && !after.moved) {
     const now = await page().handsOn(id, 'tick', id).catch(() => null);
-    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? ': the page itself cancelled the click' : (await page().handsOn(id, 'wasRedrawn').catch(() => false)) ? `: the page redrew it on the click and left it ${state.on ? 'on' : 'off'}, so another click is likely to do the same. Look for another way to set it` : ''}`), { delivered: true });
+    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? `: the page itself cancelled the click${after.changed ? ', yet something else on the page changed' : ''}` : (await page().handsOn(id, 'wasRedrawn').catch(() => false)) ? `: the page redrew it on the click and left it ${state.on ? 'on' : 'off'}, so another click is likely to do the same. Look for another way to set it` : ''}`), { delivered: true });
   } else if (!text && !context.touched.has(id) && !after.changed && !after.sent.length && !after.downloads.length) {
     if (FULL.test(known.get(id)?.name || targetOf(step.on)?.text || '')) return void context.log.push('fullscreen did not start: the browser allows it only for the tab in front. The page works the same without it');
     context.log.push('a click had no visible effect');
@@ -2196,6 +2197,7 @@ const thrownAway = async (step, context) => {
     notes.kept.delete(id);
     if (meant || (set && UNDOES.test(name)) || elsewhere(step, was?.[frameOf(id)], now.seen[frameOf(id)])) continue;
     const shown = text => ((set && /^(on|off)$/.test(text)) || /^[\d.,:/-]+$/.test(text) ? text : J(text.slice(0, 60)));
+    for (const [key, each] of context.changes) if (each.id === id || (field && each.name === field && each.value === typed)) context.changes.delete(key);
     context.log.push(`${field || id} shows ${shown(old)} again${name ? ` after ${name}` : ''}; you ${set ? 'set' : 'typed'} ${shown(typed)}`);
   }
 };
@@ -2288,6 +2290,7 @@ const steps = async (list, whole) => {
       const last = context.top && (index === list.length - 1 || /^(look|find)$/.test(list[index + 1].do)) && page() && CHANGES.test(step.do) && !step.enter ? { at: awake(), cursor: await page().cursor(), text: await page().hands('screenText').catch(() => null) } : null;
       if (stale) stale.kind += ` in step ${number}`;
       if (stale !== undefined) page().notes.stale = stale;
+      else if (page() && (!QUIET.test(step.do) || (context.top && !index))) page().notes.stale = null;
       if (step.double && page()) page().notes.opener = null;
       const left = step.do === 'goto' && page() ? await standing() : null;
       for (;;) {

@@ -764,6 +764,20 @@
     return { id: idOf(item), at: [Math.max(1.01, left - box.left), Math.max(1.01, top - box.top)] };
   };
   const candidates = target => {
+    const list = lookUp(target);
+    const where = typeof target === 'object' && !pool && target.text != null && target.in;
+    if (list.length || !where || isEverywhere(where)) return list;
+    const inside = scopeFor(where);
+    const within = controls().filter(item => inside(item.element));
+    if (!within.length) return list;
+    pool = within;
+    try {
+      return lookUp({ ...target, in: undefined }).filter(item => inside(item.element));
+    } finally {
+      pool = null;
+    }
+  };
+  const lookUp = target => {
     if (typeof target === 'string') target = /^(f\d+)?e\d+$/.test(target) ? { id: target } : { text: target };
     if (target.in && isEverywhere(target.in)) target = { ...target, in: undefined };
     if (typeof target.role === 'string' && target.role.includes('|')) {
@@ -827,7 +841,8 @@
       }
     } else {
       if (LANDMARKS[target.role]) {
-        const found = landmarks(target.role);
+        const page = target.reads && target.role === 'main' && world().modal ? [...document.querySelectorAll('main,[role=main]')].filter(element => element.checkVisibility() && !T.composedContains(world().modal, element) && clean(element.innerText)) : [];
+        const found = page.length === 1 ? page : landmarks(target.role);
         const labelled = target.text == null ? [] : found.filter(element => low(titleOf(element)) === low(target.text));
         const named = target.text == null ? found : labelled.length ? labelled : found.filter(element => low(titleOf(element) + ' ' + element.innerText).includes(low(target.text)));
         if (!named.length && target.reads && TABLES.includes(target.role)) {
@@ -2091,10 +2106,14 @@
     return '';
   };
   const pickedAt = new Map();
-  const faceOf = (id, picks) => (face => face && { ...face, url: location.href })(faceAt(id, picks));
-  const faceNamed = (name, kind) => {
-    const faces = controls().filter(item => /^(select|combobox|radio|slider|switch|checkbox|button|clickable)$/.test(item.role) && visible(item.element)).map(item => faceOf(idOf(item), kind === 'pick')).filter(face => face?.name === name && face.kind === kind);
-    return new Set(faces.map(face => face.key)).size === 1 ? faces[0] : null;
+  const drawnAs = new WeakMap();
+  let drawings = 0;
+  const faceOf = (id, picks) => {
+    const face = faceAt(id, picks);
+    if (!face) return face;
+    const element = T.record(id)?.element.deref();
+    if (element && !drawnAs.has(element)) drawnAs.set(element, ++drawings);
+    return { ...face, url: location.href, drawn: drawnAs.get(element) || 0 };
   };
   const faceAt = (id, picks) => {
     let element;
@@ -2691,6 +2710,8 @@
     const from = stillThere(opener);
     if (!from || from === item || from.contains(item) || from.matches('input,textarea,select') || (item.matches('button,a,input,[role=button]') && !T.dropdownOf(from) && !from.matches('[aria-haspopup],[role=combobox]'))) return null;
     if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
+    const { modal } = world();
+    if (modal && T.composedContains(modal, item) && !T.composedContains(modal, from)) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
     if (!shown || !picked || low(shown) === low(picked)) return null;
@@ -3265,7 +3286,7 @@
       if (!was || was.field.deref()?.isConnected) return [];
       try {
         const field = fieldIn(alive(id));
-        const together = [from, field].some(each => (box => !!box && box.contains(from) && box.contains(field))(each.closest(FORMS)));
+        const together = [from.closest(FORMS), field.closest(FORMS), world().modal].some(box => !!box && box.contains(from) && box.contains(field));
         return together && !field.value && visible(field) && !field.disabled && !field.readOnly && timesShown(was.value) <= was.shown ? [{ id, value: was.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }] : [];
       } catch {
         return [];
@@ -3407,7 +3428,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, faceNamed, placeTaken, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, placeTaken, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
