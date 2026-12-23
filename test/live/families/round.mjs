@@ -125,7 +125,7 @@ export const cases = [
   }],
   ['a choice that was on already is told, and read shows it', 'pressed', async ({ act, ok }) => {
     const before = await act({ do: 'read', on: 'main' });
-    ok('both mains, pressed shown', /\(pressed\) No/.test(before.s) && before.s.includes('more words here'), before.s);
+    ok('both mains, pressed shown', /\[e\d+\] \(pressed\) No/.test(before.s) && before.s.includes('more words here'), before.s);
     const reply = await act({ do: 'click', on: 'No' });
     ok('told', reply.s.includes('was on already'), reply.s);
   }],

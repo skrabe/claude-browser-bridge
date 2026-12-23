@@ -200,7 +200,7 @@ reply = await act({ do: 'click', on: { text: 'Save price', role: 'link|button' }
 check('a window of the browser over the tab: says so', /window of its own/.test(reply.s), reply);
 socket.close();
 reply = await act({ do: 'read', on: 'Price' }, { do: 'type', on: 'Price', text: '7' }, { do: 'read', on: 'Price' });
-check('two reads of the same thing are both kept', /before step 3\): 149\.5/.test(reply.s) && /Price": 7/.test(reply.s), reply);
+check('two reads of the same thing are both kept', /\(step 1\): 149\.5/.test(reply.s) && /Price" \(step 3\): 7/.test(reply.s), reply);
 await agent.call('open', { url: base + '/three' });
 reply = await act({ do: 'click', on: 'Project' });
 check('a list drawn outside its dialog is read', /option "Dolorem"/.test(reply.s), reply);
@@ -261,7 +261,7 @@ reply = await act({ do: 'wait', see: { see: { text: 'Book room', gone: true } },
 check('a condition wrapped twice is still understood', /did not happen/.test(reply.s), reply);
 await agent.call('open', { url: base + '/eleven' });
 reply = await act({ do: 'type', on: { text: 'Temperature', role: 'spinbutton' }, text: '37.2' }, { do: 'read', on: 'main', as: 'vitals' });
-check('a field is found by the words beside it', /Temperature\s+\[37\.2\]/.test(reply.s), reply);
+check('a field is found by the words beside it', /Temperature (\[e\d+\] )?\[37\.2\]/.test(reply.s), reply);
 reply = await act({ do: 'expect', see: { text: 'Prepare the offer', in: { role: 'drawing' } } });
 check('words inside a drawing are seen there', /Plan finished/.test(reply.s), reply);
 reply = await act({ do: 'click', on: { role: 'code editor' } }, { do: 'press', key: 'Control+a' }, { do: 'type', text: 'new words' }, { do: 'read', on: { role: 'code editor' }, as: 'code' });

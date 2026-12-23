@@ -107,6 +107,19 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
   };
   const hotFiles = log => [...new Set(log.filter(entry => /^\[vite\] (hot updated|css hot updated|hmr update)|^\[Fast Refresh\] done|^\[HMR\].*updated/i.test(entry.text)).map(entry => entry.text.replace(/^\[vite\] (css )?(hot updated|hmr update):?\s*/i, '').replace(/^\[(HMR|Fast Refresh)\].*/, 'modules').split('?')[0].replace(/^\//, '')))];
 
+  const newPart = (state, { method, url }, body) => {
+    const key = `${method} ${url.split('?')[0]}`;
+    const before = (state.bodies ||= new Map()).get(key);
+    state.bodies.set(key, body.slice(0, 200_000));
+    if (!before || body.length <= 500) return clip(body, 500);
+    if (before === body) return `the same as last time (${body.length} characters)`;
+    let from = 0;
+    while (from < body.length && body[from] === before[from]) from++;
+    let tail = 0;
+    while (tail < Math.min(body.length, before.length) - from && body.at(-1 - tail) === before.at(-1 - tail)) tail++;
+    const start = Math.max(0, from - 120);
+    return `${start ? '…' : ''}${clip(body.slice(start, Math.max(from + 40, body.length - tail + 40)), 700)}… (the part that differs from the last one, ${body.length} characters in all)`;
+  };
   const report = async (page, marks = []) => {
     const state = stateOf(page);
     if (!state.on) return '';
@@ -167,7 +180,7 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
         if (!kept.has(row)) continue;
         const [each] = row;
         const slow = row.length > 1 ? ` ×${row.length}` : '';
-        lines.push(`#${each.sequence} ${requestLine(each, base)}${slow}${because(each.sequence)}${each.sequence <= from ? ' (sent earlier)' : ''}${each.payload && !/^(GET|HEAD)$/.test(each.method) ? `\n    sent: ${clip(flat(withoutPasswords(each.payload)), 500)}` : ''}${bad(each) && each.body ? `\n    answered: ${clip(flat(each.body), 900)}` : ''}`);
+        lines.push(`#${each.sequence} ${requestLine(each, base)}${slow}${because(each.sequence)}${each.sequence <= from ? ' (sent earlier)' : ''}${each.payload && !/^(GET|HEAD)$/.test(each.method) ? `\n    sent: ${newPart(state, each, flat(withoutPasswords(each.payload)))}` : ''}${bad(each) && each.body ? `\n    answered: ${clip(flat(each.body), 900)}` : ''}`);
       }
       if (rows.length > kept.size) lines.push(`and ${rows.length - kept.size} more requests (requests step)`);
       lines.push(...overtaken);

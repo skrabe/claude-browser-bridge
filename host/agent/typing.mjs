@@ -6,6 +6,24 @@ const J = JSON.stringify;
 
 export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafely }) => {
   const fixedNote = async id => ((await page().handsOn(id, 'locked', id).catch(() => false)) ? ' because it is read-only' : '');
+  const markedInList = async (id, wanted, picked, context, search, found, clear) => {
+    const marked = (option, fresh) => page().handsOn(id, 'choiceMarked', option, wanted, fresh).catch(() => false);
+    if (await marked(picked)) return true;
+    const shown = () => page().handsOn(id, 'optionsShown', id).catch(() => false);
+    if (await shown()) return false;
+    await page().handsOn(id, 'markOptions', false, id);
+    try {
+      await pressSafely(id, context);
+      clear();
+      await search(6);
+      return !!found()?.id && (await marked(found().id, true));
+    } catch {
+      return false;
+    } finally {
+      if (await shown()) await pressSafely(id, context).catch(() => page().chord('Escape'));
+      await page().settle(40, 400);
+    }
+  };
   const selectFrom = async (id, wanted, context) => {
     if (await page().handsOn(id, 'isNativeSelect', id)) {
       const start = await page().mutations();
@@ -18,6 +36,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
       const open = await page().handsOn(id, 'isOpen', id);
       await page().handsOn(id, 'markOptions', open, id);
       let start = await page().mutations();
+      const ticked = open ? [] : await page().handsOn(id, 'tickNames', id).catch(() => []);
       if (!open) await pressSafely(id, context);
       await page().hands('quietAfter', start);
       await page().handsOn(id, 'bless', id).catch(() => {});
@@ -36,14 +55,31 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
         await stillness();
         await search(6);
       }
+      let typed = null;
       if (!option && typable) {
+        typed = { held: await page().handsOn(id, 'heldByCursor', id).catch(() => ''), changes: await page().handsOn(id, 'changes') };
+        if (typed.held) await page().chord('Control+a');
         await page().type(String(each));
         await search(16);
+        typed.heard = (await page().handsOn(id, 'changes')) !== typed.changes;
+        const words = String(each).trim().split(/\s+/);
+        const shorter = typed.heard ? [words.slice(0, 2).join(' '), words[0]].filter((query, at) => query.length > 2 && words.length > 2 - at) : [];
+        for (const query of shorter) {
+          if (option || (await page().handsOn(id, 'optionNames', id)).length) break;
+          await page().handsOn(id, 'focus', id);
+          await page().chord('Control+a');
+          await page().type(query);
+          await search(16);
+          if (option) context.log.push(`the search found nothing for "${each}" as a whole, so it was looked up with "${query}"`);
+        }
       }
+      const boxes = async () => (await page().handsOn(id, 'tickNames', id).catch(() => [])).filter(name => !ticked.includes(name));
+      if (!option && !(await page().handsOn(id, 'optionNames', id)).length && (await boxes()).length) throw new Surprise(`${id} opened a list of boxes to tick, not of options: ${(await boxes()).map(name => `"${name}"`).join(', ')}. Use check on the ones you want`);
       if (!option && !(await page().handsOn(id, 'optionNames', id)).length) {
         await pressSafely(id, context);
         await search(12);
       }
+      if (!option && typed && !(await page().handsOn(id, 'optionNames', id)).length) throw new Surprise(`"${each}" was typed into ${id}, but no list came up${typed.heard ? '' : ': the page did not react to the typing'}${typed.held ? `; it held "${typed.held}" before` : ''}`);
       if (!option) throw new Surprise(`opened ${id} but no option "${each}" showed up. Options now: ${(await page().handsOn(id, 'optionNames', id)).join(' | ') || 'none'}`);
       if (option.many) throw new Surprise(`several options match "${each}":\n${option.many.join('\n')}`);
       if (option.twins > 1) context.log.push(`${option.twins} options read alike for "${each}", so the first was taken: check that it is the right one`);
@@ -68,13 +104,14 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
         await wait(100);
         shows = await page().handsOn(id, 'showsChoice', id, each).catch(() => null);
       }
-      if (shows === false) throw new Surprise(`picked "${each}" but ${id} does not show it`);
+      if (shows === false && (await markedInList(id, each, option.id, context, search, () => option, () => (option = null)))) context.log.push(`"${each}" is marked in the list, though ${id} does not show it`);
+      else if (shows === false) throw new Surprise(`picked "${each}" but ${id} does not show it`);
     }
   };
   const turnDial = async (id, text, context) => {
     const wanted = Number(String(text).replace(/[^\d.+-]/g, ''));
     let dial = await page().handsOn(id, 'dialOf', id);
-    if (Number.isNaN(wanted) || dial.now == null) throw new Surprise(`${id} is a dial at ${dial.text || dial.now} (${dial.min} to ${dial.max}); give a number, or drag it`);
+    if (!/\d/.test(text) || Number.isNaN(wanted) || dial.now == null) throw new Surprise(`${id} is a dial at ${dial.text || dial.now} (${dial.min} to ${dial.max}); give a number, or drag it`);
     await page().handsOn(id, 'focus', id, true);
     const tap = async (key, times = 1) => {
       const changes = await page().handsOn(id, 'changes');
@@ -108,7 +145,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
     }
     if (Math.abs(dial.now - wanted) > steps.size / 2) throw new Surprise(`${id} stopped at ${dial.text || dial.now}, not ${wanted} (${dial.min} to ${dial.max})`);
   };
-  const setInto = async (id, text, context) => {
+  const setValue = async (id, text, context) => {
     const { problem, note: told, value } = await page().handsOn(id, 'setField', id, text);
     if (problem) throw new Surprise(problem);
     if (told) context.log.push(told);
@@ -384,10 +421,43 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
     if (!context.log.includes(line)) context.log.push(line);
     return true;
   };
-  const typeInto = async (id, step, context) => {
+  const followField = async (id, goal, whole, context) => {
+    const next = await page().handsOn(id, 'successor', id, goal).catch(() => null);
+    if (!next) return '';
+    if (next.state === 'whole') return next.id;
+    if (next.state === 'other' || (next.state === 'empty' && whole)) {
+      context.log.push(`${id} was replaced while typing; ${next.id}, in its place, ${next.value ? `shows "${next.value}"` : 'is empty'}`);
+      return next.id;
+    }
+    const changes = await page().handsOn(next.id, 'changes');
+    await page().handsOn(next.id, 'focus', next.id);
+    await page().paste(goal);
+    await page().handsOn(next.id, 'quietAfter', changes, 200);
+    const now = await page().handsOn(next.id, 'typedOk', next.id, goal);
+    if (now.whole) return next.id;
+    const last = (await page().handsOn(next.id, 'successor', next.id, goal).catch(() => null)) || { ...next, value: now.value ?? next.value };
+    if (last.state === 'whole' && last.id !== next.id) return last.id;
+    throw new Surprise(`${id} was replaced while typing; ${last.id}, in its place, holds "${last.value}"`);
+  };
+  const remembering = work => async (id, step, context) => {
+    const look = each => page().handsOn(each, 'holdings', [each]).then(({ values }) => values[each], () => null);
+    const before = await look(id);
+    const result = await work(id, step, context);
+    const { kept } = page().notes;
+    const end = work === typeText ? result || id : id;
+    context.typed?.add(end);
+    if (!step.here && (await page().handsOn(end, 'noteFilled', end).catch(() => false))) page().notes.typedNow.set(end, typeof step === 'object' && step.append ? null : String(step.text ?? step));
+    const now = before && (await look(end));
+    if (!now) return result;
+    const old = kept.get(id)?.old ?? before.value;
+    kept.delete(id);
+    if (old.trim() && now.value.trim() && now.value !== old) kept.set(end, { old, name: now.name, typed: String(typeof step === 'object' ? (step.append ? now.value : step.text) : step).slice(0, 60) });
+    return result;
+  };
+  const typeText = async (id, step, context) => {
     if (await page().handsOn(id, 'isNativeSelect', id)) return selectFrom(id, String(step.text), context);
     const { kind, secret } = await page().handsOn(id, 'inputKind', id);
-    const text = String(step.text);
+    const text = (kind !== 'text' && (await page().handsOn(id, 'edgeOf', id, String(step.text)))) || String(step.text);
     if (secret || isCard(text)) hide(text);
     const moment = text && !step.append && kind !== 'set' ? await page().handsOn(id, 'momentIn', text) : null;
     if (moment) {
@@ -431,48 +501,64 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
     }
     const old = (await page().handsOn(id, 'typedOk', id, '')).value;
     await page().handsOn(id, 'markOptions', false);
+    const first = id;
+    const raw = step.append && !step.here && text ? await page().handsOn(id, 'rawOf', id).catch(() => null) : null;
+    const goal = raw == null ? text : raw + text;
+    let whole = true;
+    let size = step.append && raw == null ? (await page().handsOn(id, 'typedOk', id, '')).size : 0;
     let now;
-    for (let attempt = 0; attempt < (field.opens ? 1 : 3); attempt++) {
-      const placed = step.here || (step.inPlace && !attempt) || (step.append && (await page().handsOn(id, 'caretToEnd', id)));
+    for (let attempt = 0; attempt < (field.opens ? 1 : step.append ? 2 : 3); attempt++) {
+      const again = !!attempt && raw != null;
+      const placed = step.here || (step.inPlace && !attempt) || (step.append && !again && (await page().handsOn(id, 'caretToEnd', id)));
       if (!placed) {
         await pressSafely(id, context);
         await page().handsOn(id, 'bless', id).catch(() => {});
-        await page().handsOn(id, 'focus', id, !!step.append);
+        await page().handsOn(id, 'focus', id, !!step.append && !again);
         await wait(40);
         const next = await page().handsOn(id, 'heir', id).catch(() => '');
         if (next) {
           id = next;
-          await page().handsOn(id, 'focus', id, !!step.append);
+          await page().handsOn(id, 'focus', id, !!step.append && !again);
         }
       }
       if (placed) await wait(40);
-      if (step.append && !placed) await page().chord('End');
+      if (step.append && !placed && !again) await page().chord('End');
       if (text === '') await page().chord('Delete');
-      else if (attempt) await page().paste(text);
+      else if (attempt) await page().paste(again ? goal : text);
       else {
         const channel = await page().handsOn(id, 'isChannel', id).catch(() => false);
         if (channel && !step.append) await page().chord('Control+a');
         const start = await page().handsOn(id, 'changes');
         const passedOn = async state => channel && !state.value && state.focused && (await page().handsOn(id, 'changes')) !== start;
-        await page().type(text, async first => {
+        whole = (await page().type(text, async first => {
           await wait(channel ? 60 : 0);
           const early = await page().handsOn(id, 'typedOk', id, first);
           return early.focused && (early.whole || (await passedOn(early)));
-        });
+        })) !== false;
         if (await passedOn(await page().handsOn(id, 'typedOk', id, text))) return;
       }
-      now = await page().handsOn(id, 'typedOk', id, text, old);
+      now = await page().handsOn(id, 'typedOk', id, goal, old);
+      if (text && (now.gone || (!now.value && !now.focused))) {
+        const next = await followField(id, goal, whole, context);
+        if (next) return next;
+        if (now.gone && !whole) throw new Surprise(`${id} disappeared after the first character of "${text.slice(0, 60)}", so the rest was not typed`);
+      }
       const spaced = !attempt && !step.append && text.length <= 60 && /\S\s+\S/.test(text) && now.value && now.value !== '(hidden)' && now.value !== text.replace(/\s+/g, ' ').trim();
-      if ((now.whole && !spaced) || now.gone || step.append) break;
+      if ((now.whole && !spaced) || now.gone || step.here || (step.append && raw == null && now.size !== size)) break;
       await interrupts(context);
     }
     await page().handsOn(id, 'bless', id).catch(() => {});
-    if (now.whole || now.gone) return;
+    if (now.whole || now.gone) return id;
     if (now.masked && !step.append) {
       await page().handsOn(id, 'focus', id);
       await page().chord('Control+a');
       await page().chord('Delete');
       throw new Surprise(`${id} was given "${text.slice(0, 60)}", but the field wants its parts typed one by one and made "${now.value}" of it. Choose the day in its calendar, or type each part on its own`);
+    }
+    const twin = !now.value && (await page().handsOn(id, 'twinHolds', id, text).catch(() => ''));
+    if (twin) {
+      context.log.push(`the page moved the text from ${id} into its other field of that name, ${twin}`);
+      return twin;
     }
     if (!now.value) throw new Surprise(`${id} stayed empty after typing "${text.slice(0, 60)}"`);
     if (!(await page().handsOn(id, 'isText', id).catch(() => true))) {
@@ -480,7 +566,11 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
       throw new Surprise(`${id} is not a text field${options.length ? `, it opened a list: ${options.join(' | ')}. Use {"do":"select","on":"${id}","text":...}` : ''}`);
     }
     if (now.value === old) throw new Surprise(`${id} did not take "${text.slice(0, 60)}"${await fixedNote(id)}, it still shows "${old}"`);
+    if (now.replaced && now.value !== '(hidden)' && goal.length > now.value.length && goal.startsWith(now.value)) throw new Surprise(`${first} was replaced while typing; ${id === first ? 'the one in its place' : id} holds "${now.value}"`);
     context.log.push(`${id} now shows "${now.value}"`);
+    return id;
   };
+  const typeInto = remembering(typeText);
+  const setInto = remembering(setValue);
   return { selectFrom, setInto, readCode, markCode, pasteBlock, typeInCell, typeInto };
 };

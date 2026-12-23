@@ -85,6 +85,28 @@ export const cases = [
     const reply = await act({ do: 'click', on: 'Close it' });
     ok('gone', !/Are you sure about it/.test(reply.s), reply.s);
   }],
+  ['a second tab on a site names the one it may replace, until that is closed', 'field', async ({ call, HOME, ok }) => {
+    const tabOf = reply => /\((t\d+)\)/.exec(reply.s)?.[1];
+    const old = tabOf(await call('open', { url: HOME + '/open/field' }));
+    const next = await call('open', { url: HOME + '/open/field' });
+    ok('named', new RegExp(`You also have [^.]*\\b${old}\\b[^.]* open on this site`).test(next.s), next.s);
+    const shut = await call('act', { tab: tabOf(next), steps: [{ do: 'close', tab: old }, { do: 'read', on: 'main' }] });
+    ok('closed, and on in the new one', /Plan finished, 2 steps/.test(shut.s), shut.s);
+    const last = await call('open', { url: HOME + '/open/field' });
+    ok('no longer named', !new RegExp(`You also have [^.]*\\b${old}\\b`).test(last.s), last.s);
+  }],
+  ['a tab left waiting for the user is named too, and closing it ends the wait', 'field', async ({ call, HOME, ok }) => {
+    const tabOf = reply => /\((t\d+)\)/.exec(reply.s)?.[1];
+    const old = tabOf(await call('open', { url: HOME + '/open/field' }));
+    const asked = await call('act', { tab: old, steps: [{ do: 'handoff', ask: 'Enter the code from your mail', until: { see: 'Welcome back' } }] });
+    ok('waits', /Waiting for the user/.test(asked.s), asked.s);
+    const next = await call('open', { url: HOME + '/open/field' });
+    ok('named with what was asked', new RegExp(`You also have [^.]*\\b${old}\\b \\(where you asked the user: "Enter the code from your mail"\\)`).test(next.s), next.s);
+    const shut = await call('act', { tab: tabOf(next), steps: [{ do: 'close', tab: old }, { do: 'read', on: 'main' }] });
+    ok('closed, and on in the new one', /Plan finished, 2 steps/.test(shut.s) && !/The user finished|has ended/.test(shut.s), shut.s);
+    const wait = await call('act', { resume: 'wait' });
+    ok('nothing waits any more', /no plan is waiting/.test(wait.s), wait.s);
+  }],
   ['what was typed in one tab is not taken for lost in another', 'window', async ({ act, call, blocked, js, HOME, ok }) => {
     const first = await blocked('/open/window', () => act({ do: 'click', on: 'Count' }));
     ok('the click was done again', (await js('out.textContent')) === 'counted' && /Plan finished/.test(first.s), first.s);

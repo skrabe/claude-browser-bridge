@@ -26,7 +26,7 @@ export const GUIDE = {
   close: 'close {tab:"t2"} closes a tab, release {tab} gives one back to the user as it is, show {tab} brings it to the front. Without tab: the current one.',
 };
 GUIDE.release = GUIDE.show = GUIDE.close;
-export const RARE = ['mock', 'storage', 'shot', 'trace', 'clipboard', 'mark', 'secret', 'credential', 'downloads', 'files', 'webmcp', 'cdp', 'script', 'peek', 'forget', 'browser', 'history', 'close', 'release', 'show'];
+export const RARE = ['mock', 'storage', 'shot', 'trace', 'clipboard', 'mark', 'secret', 'credential', 'downloads', 'files', 'webmcp', 'cdp', 'script', 'peek', 'forget', 'browser', 'history', 'release', 'show'];
 export const guide = about => {
   const wanted = [].concat(about || []).flatMap(each => String(each).split(/[\s,]+/)).filter(each => GUIDE[each]);
   return (wanted.length ? wanted : Object.keys(GUIDE).filter(name => !/^(release|show)$/.test(name))).map(name => GUIDE[name]).join('\n');

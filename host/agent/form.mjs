@@ -31,7 +31,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
         if (!now || now.on === on) return;
         await wait(60);
       } while (Date.now() < patience);
-      if (!now.once || attempt) throw new Surprise(`${what}: the click arrived but the page did not take the choice`);
+      if (!now.once || attempt) throw new Surprise(`${what}: the click arrived but ${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? 'the page itself cancelled it' : 'the page did not take the choice'}`);
     }
   };
   const fillField = async (field, wanted, context) => {
@@ -100,7 +100,12 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
     return { asks: [...new Set(list.map(field => field.q))], ...(await page().run('({ path: location.origin + location.pathname, heads: [...document.querySelectorAll("h1,h2,h3,[role=heading]")].map(each => each.innerText).join("|") })')) };
   };
   const sameForm = (old, now) => old.path === now.path && now.asks.every(ask => old.asks.includes(ask)) && (now.heads === old.heads || (now.asks.length > 0 && now.asks.length === old.asks.length));
-  const movedOn = async (step, before, bad, start, first) => {
+  const timesSeen = async condition => {
+    const words = typeof condition === 'string' ? condition : Object.keys(condition).length === 1 && condition.text;
+    return words ? page().hands('timesShown', words).catch(() => 0) : 0;
+  };
+  const reached = async (step, from) => (await sees(step.until)) && (!from || (await timesSeen(step.until)) > from);
+  const movedOn = async (step, before, bad, start, first, from) => {
     const began = awake();
     let quiet = null;
     for (;;) {
@@ -110,7 +115,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       if (sent.some(each => !each.status && each.failed)) return { sent };
       const lost = (await page().cursor()).boot !== start.cursor.boot;
       const open = lost || sent.some(each => !each.status);
-      if (step.until ? await sees(step.until) : false) return { sent };
+      if (step.until ? await reached(step, from) : false) return { sent };
       if (!sameForm(before, await formScreen(step.in)) || (await page().hands('problems')).some(problem => !bad.has(problem))) return { sent };
       if (!open) quiet ??= awake();
       if (open ? awake() - began > 15_000 : awake() - quiet > (step.until ? 4000 : 800)) return { sent, stays: true, open };
@@ -126,14 +131,26 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       if (filled.length) context.log.push('answered: ' + filled.map(([question, value]) => `${question} = ${value}`).join(' · '));
       if (skipped.size && step.next) context.log.push('left empty: ' + [...skipped].slice(0, 12).join(', '));
       const unused = (step.answers || []).filter(answer => !used.has(answer.q) && !step.next);
-      if (unused.length) context.log.push('no field matched: ' + unused.map(answer => `"${answer.q}"`).join(', '));
+      return unused.length ? 'no field matched: ' + unused.map(answer => `"${answer.q}"`).join(', ') : '';
     };
+    const tell = () => {
+      const missed = report();
+      if (missed) context.log.push(missed);
+    };
+    let pressed = '';
     let stuck = 0;
     let last = '';
+    let from = 0;
+    if (step.until && step.next && (await sees(step.until))) {
+      await page().ready();
+      const waiting = await page().hands('match', step.in ?? null, step.answers).catch(() => []);
+      if (waiting.some(field => field.answer && !field.done)) from = await timesSeen(step.until);
+      if (from) context.log.push(`${J(step.until)} was on the page from the start, so only another one counts as the end`);
+    }
     for (let screen = 0; screen < (step.max || 15); screen++) {
       const earlier = filled.length;
-      if (step.until && (await sees(step.until))) {
-        report();
+      if (step.until && (await reached(step, from))) {
+        tell();
         context.log.push('reached ' + J(step.until));
         return;
       }
@@ -181,7 +198,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
             outcome = await fillField(field, answer.a, context);
           } catch (error) {
             if (!/is gone/.test(error.message) || round > 30) {
-              report();
+              tell();
               throw error;
             }
             await wait(120);
@@ -220,8 +237,10 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       }
       for (const field of open.values()) skipped.add(field.q);
       if (!step.next) {
-        report();
+        const missed = report();
         if (step.answers?.length && !used.size) throw new Surprise('none of the answers matches a field on this page' + (open.size ? '; it asks: ' + [...open.values()].slice(0, 12).map(field => `"${field.q}"`).join(', ') : ', which shows no fields'));
+        if (missed && context.left && !context.onlyReads && !step.maybe) throw new Surprise(missed);
+        if (missed) context.log.push(missed);
         return;
       }
       const mark = await page().run('location.href + document.body.innerText.length');
@@ -231,11 +250,17 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       }
       last = mark;
       const bad = new Set(await page().hands('problems'));
-      const id = await resolve(step.next, context);
+      const id = await resolve(step.next, context, screen && !step.until ? { maybe: true, secs: 1 } : {});
+      if (!id) {
+        report();
+        context.log.push(`"${pressed}" was pressed and the form is done`);
+        return;
+      }
       const before = await formScreen(step.in);
       const start = await watchTraffic();
       const met = await meet(id, context);
       const label = nameOf(id, step.next);
+      pressed = label;
       await stake(context, label, 'click', step.again);
       await pressSafely(id, context);
       gone(context);
@@ -243,7 +268,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       keep(context, met && { ...met, kind: 'click', effect: 'saved' });
       const lost = (await page().cursor()).boot !== start.cursor.boot;
       const heard = after.sent.length > 0 || lost;
-      const then = heard || before.asks.length ? await movedOn(step, before, bad, start, after.sent) : { sent: after.sent };
+      const then = heard || before.asks.length ? await movedOn(step, before, bad, start, after.sent, from) : { sent: after.sent };
       recordSent(context, then.sent);
       answered(context, then.sent);
       if (then.stays) {

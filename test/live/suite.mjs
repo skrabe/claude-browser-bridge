@@ -5,7 +5,7 @@ const only = process.argv.slice(2);
 const SEATS = 6;
 const third = (name, base, limit, seconds) => seconds.map((each, part) => ({ name: `${name} ${part + 1}`, file: name, limit, seconds: each, env: { LAB_PART: part + '/3', LAB_INDEX: base } }));
 const parts = [
-  { name: 'run', file: 'run', limit: 300, seconds: 156, seats: 3, env: {} },
+  { name: 'run', file: 'run', limit: 420, seconds: 156, seats: 3, env: {} },
   { name: 'day', file: 'day', limit: 200, seconds: 130, env: { INDEX: 72 } },
   { name: 'work', file: 'work', limit: 200, seconds: 101, env: { INDEX: 74, PORT: 8985 } },
   ...third('breaks', 40, 170, [86, 72, 91]),

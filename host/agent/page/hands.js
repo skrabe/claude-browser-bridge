@@ -5,7 +5,7 @@
   const T = reader.tools;
   const { clean, clip, gatherText, roleOf, nameOf, shadowOf, sameOriginDocument, styleOf, reachBox, shellOf, CONTROL_ROLES, CONTROL_SELECTOR, SKIP_TAGS } = T;
   const low = text => clean(text).toLowerCase().replace(/[\u2010-\u2015\u2212]/g, '-').replace(/(\d) ?- ?(?=\d)/g, '$1-').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u201c-\u201e]/g, '"').replace(/\u2026/g, '...');
-  const plain = text => low(text).replace(/([\s:*]|\.{3})+$/g, '').replace(/^[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/u, '');
+  const plain = text => low(text).replace(/\s*\((optional|required)\)\s*\*?$/, '').replace(/([\s:*]|\.{3})+$/g, '').replace(/^[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/u, '');
   const uncounted = text => plain(text).replace(/\s*[(\[]?\d+[)\]]?$/, '');
 
   const hasBox = element => {
@@ -48,7 +48,7 @@
     const root = element.ownerDocument.documentElement;
     const box = element.getBoundingClientRect();
     const view = element.ownerDocument.defaultView;
-    if (view && view.parent !== view && (box.bottom <= 0 || box.right <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
+    if (view && view.parent !== view && (box.bottom + view.scrollY <= 0 || box.right + view.scrollX <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
     let afloat = '';
     for (let node = element.type === 'range' ? T.composedParent(element) : element, climbs = 0; node && climbs < 12; climbs++) {
       const facts = frameOf(node);
@@ -150,6 +150,10 @@
   let pressedNear = '';
   let answeredPress = false;
   let leftField = false;
+  let pressedPath = new WeakSet();
+  let cancelled = false;
+  const wasCancelled = () => cancelled;
+  const wasRedrawn = () => !!pressed && !pressed.deref()?.isConnected;
   const nearWords = node => {
     const start = node.closest?.(CONTROL_SELECTOR) || node;
     let around = start;
@@ -165,6 +169,13 @@
     if (!pressSpot || !within(own, pressSpot) || !within(own, T.middleOf(box))) return false;
     return !T.accepts({ element }, T.hitAt(...pressSpot));
   };
+  const tookPress = (element, target) => {
+    if (!pressedPath.has(element) && !pressedPath.has(target)) return false;
+    if (styleOf(element).pointerEvents === 'none' || element.matches(':disabled') || element.closest('[inert]')) return true;
+    const [x, y] = T.middleOf(reachBox(target || element));
+    const over = x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight && T.hitAt(x, y);
+    return !!over && !T.accepts({ element, target }, over) && !T.composedContains(over, element);
+  };
   const strayed = (id, before) => {
     if (presses === before) return '';
     let element;
@@ -173,6 +184,7 @@
     } catch {
       return released ? 'gone' : '';
     }
+    if (tookPress(element, T.record(id)?.target?.deref())) return '';
     const hit = pressed?.deref();
     if (hit?.isConnected && element.matches('canvas,video,svg') && styleOf(element).pointerEvents === 'none' && T.composedContains(hit, element)) return '';
     if (hit?.isConnected && T.composedContains(hit, element) && T.handsDown(element, hit) && within(element.getBoundingClientRect(), pressSpot)) return '';
@@ -197,6 +209,7 @@
     view.addEventListener('click', event => {
       if (!event.isTrusted) return;
       clicked++;
+      setTimeout(() => (cancelled ||= event.defaultPrevented));
       const down = pressed?.deref();
       const now = down?.isConnected && event.target?.getBoundingClientRect && pressedAt && down.getBoundingClientRect();
       released = now && now.width + now.height > 0 && Math.hypot(now.left - pressedAt.left, now.top - pressedAt.top) > 8 && !T.composedContains(down, event.target) && T.composedContains(event.target, down);
@@ -211,6 +224,9 @@
       pressedLook = down.outerHTML?.slice(0, 3000);
       pressedNear = down.nodeType === 1 ? nearWords(down) : '';
       clicked = 0;
+      cancelled = false;
+      pressedPath = new WeakSet(event.composedPath());
+      for (const [node, shift] of displaced) shift.left = [node.scrollLeft, node.scrollTop];
       released = null;
       answeredPress = leftField = false;
       setTimeout(() => (answeredPress ||= !down.isConnected && !leftField && 'down'), 20);
@@ -289,7 +305,7 @@
     if (T.hasMenu(element)) return 'right-click area';
     if (/^(HTML|BODY|IFRAME)$/.test(element.tagName) || (element.tagName === 'LABEL' && element.control)) return '';
     const toggle = T.toggleKind(element);
-    if (toggle && (styleOf(element).cursor === 'pointer' || T.hasClickListener(element))) return toggle;
+    if (toggle && (styleOf(element).cursor === 'pointer' || T.hasClickListener(element) || T.drawnOff(element))) return toggle;
     const cursor = styleOf(element).cursor;
     const parent = element.parentElement;
     const outer = parent ? styleOf(parent).cursor : '';
@@ -300,7 +316,7 @@
     if (cursor === 'pointer' && T.looksLinked(element) && ![...element.querySelectorAll(T.LOOSE_LINK)].some(T.looksLinked)) return element.tagName === 'A' ? 'link' : 'clickable';
     return '';
   };
-  const nameFor = (element, role) => ((role === 'clickable' || role === 'draggable') && !element.hasAttribute('aria-label') ? ownText(element) || nameOf(element, role) : nameOf(element, role));
+  const nameFor = (element, role) => ((role === 'clickable' || role === 'draggable') && !element.hasAttribute('aria-label') ? (role === 'clickable' && T.dropdownOf(element)?.label) || ownText(element) || nameOf(element, role) : nameOf(element, role));
   let pool = null;
   const hiddenControls = () => {
     const now = world();
@@ -388,7 +404,63 @@
   };
   const idOf = item => T.idFor(item.element, item.role, clip(item.name || '', 200), undefined, controls().filter(other => other.role === item.role && other.name === item.name).length <= 1);
 
+  const bare = name => clean(name || '').replace(/ [([]?\d[\d.,]*\+?[)\]]?$/, '');
+  const standsAt = new Map();
+  const repeatedAmong = node => [...node.parentElement.children].some(other => {
+    if (other === node || other.tagName !== node.tagName) return false;
+    const [one, two] = [node, other].map(each => each.id.replace(/\d+/g, ''));
+    if (one && two && one !== two) return false;
+    return !node.classList.length || !other.classList.length ? node.classList.length === other.classList.length : [...node.classList].some(name => other.classList.contains(name));
+  });
+  const pathTo = element => {
+    const steps = [];
+    let single = true;
+    for (let node = element; node.parentElement && node !== document.body; node = node.parentElement) {
+      if (node !== element && repeatedAmong(node)) single = false;
+      steps.unshift({ tag: node.tagName, at: [...node.parentElement.children].indexOf(node), of: node.parentElement.childElementCount });
+    }
+    return document.body.contains(element) ? { steps, single } : null;
+  };
+  const follow = ({ steps, single }) => {
+    let node = document.body;
+    for (const [depth, { tag, at, of }] of steps.entries()) {
+      if (steps.length - depth <= 3 && node.childElementCount !== of) return null;
+      node = node.children[at];
+      if (node?.tagName !== tag || (single && depth < steps.length - 1 && repeatedAmong(node))) return null;
+    }
+    return node;
+  };
+  const notePlace = (id, element) => standsAt.set(id, (path => (path?.single ? path : null))(pathTo(element)));
+  const prime = ids => {
+    for (const id of ids) {
+      if (!standsAt.has(id)) standsAt.set(id, null);
+      try {
+        alive(id);
+      } catch {}
+    }
+  };
+  const inItsPlace = (id, record) => {
+    const path = standsAt.get(id);
+    const node = path && record.name ? follow(path) : null;
+    if (!node) return null;
+    const item = controls().find(each => each.element === node);
+    if (!item || item.role !== record.role || clean(item.name) !== clean(record.name) || (node.getAttribute('href') || '') !== record.href || T.stoodBeside(node, record)) return null;
+    return [...node.parentElement.children].some(other => other !== node && controls().some(each => each.element === other && each.role === item.role && each.name === item.name)) ? null : node;
+  };
+  const placeTaken = id => {
+    const record = T.record(id);
+    if (!record) return '';
+    const kin = controls().filter(item => item.role === record.role && visible(item.element));
+    const counted = uncounted(record.name || '') ? kin.filter(item => uncounted(item.name) === uncounted(record.name)) : [];
+    const there = counted.length === 1 ? counted : kin.filter(item => T.sameSpot(item.element, record));
+    return there.length === 1 ? describeAll(there)[0] : '';
+  };
   const alive = id => {
+    const element = seek(id);
+    if (standsAt.has(id)) notePlace(id, element);
+    return element;
+  };
+  const seek = id => {
     try {
       return reader.resolve(id);
     } catch (error) {
@@ -400,12 +472,18 @@
         T.rebind(id, settled);
         return settled;
       }
+      const counted = /\p{L}/u.test(bare(record.name)) && bare(record.name) !== clean(record.name) ? controls().filter(item => item.role === record.role && bare(item.name) === bare(record.name)) : [];
+      if (counted.length === 1 && (record.role === 'tab' || counted[0].element.closest('nav,aside,header,[role=navigation],[role=complementary],[role=banner],[role=tablist]')) && T.sameSpot(counted[0].element, record) && (counted[0].element.getAttribute('href') || '') === record.href) {
+        T.rebind(id, counted[0].element);
+        return counted[0].element;
+      }
       const same = (/^(row|listitem)$/.test(record.role) ? rowsOf(record.role) : controls()).filter(item => item.role === record.role && !T.stoodBeside(item.element, record) && (record.name ? clean(item.name) === clean(record.name) : T.aroundOf(item.element, '') === record.around) && (item.element.getAttribute('href') || '') === record.href);
       const placed = record.row ? same.filter(item => T.rowContext(item.element, item.name) === record.row) : same.length > 1 || record.twin ? same.filter(item => T.sectionOf(item.element, item.name) === record.section) : same;
       const match = record.twin || placed.length > 1 ? placed.filter(item => record.around && T.aroundOf(item.element, record.name && item.name) === record.around) : placed;
-      if (match.length !== 1) throw error;
-      T.rebind(id, match[0].element);
-      return match[0].element;
+      const found = match.length === 1 ? match[0].element : inItsPlace(id, record);
+      if (!found) throw error;
+      T.rebind(id, found);
+      return found;
     }
   };
 
@@ -436,9 +514,9 @@
   const states = {
     checked: element => T.isOn(element), on: element => T.isOn(element) || chosen(element), selected: element => T.isOn(element) || chosen(element),
     unchecked: element => !T.isOn(element), off: element => !T.isOn(element) && !chosen(element),
-    disabled: element => element.matches(':disabled') || !!element.closest('[aria-disabled=true]'),
+    disabled: element => element.matches(':disabled') || !!element.closest('[aria-disabled=true]') || T.drawnOff(element),
     enabled: element => !states.disabled(element),
-    expanded: element => element.getAttribute('aria-expanded') === 'true', collapsed: element => element.getAttribute('aria-expanded') === 'false',
+    expanded: element => element.getAttribute('aria-expanded') === 'true' || !!T.foldOf(element)?.open, collapsed: element => element.getAttribute('aria-expanded') === 'false' || T.foldOf(element)?.open === false,
     empty: element => !String(element.value ?? element.innerText ?? '').trim(), filled: element => !states.empty(element),
   };
 
@@ -456,7 +534,7 @@
     const tiers = [
       text => low(text) === low(wanted),
       text => plain(text) === query,
-      text => uncounted(text) === query,
+      text => uncounted(text) === query || uncounted(clean(text).replace(/^\p{Lu}\s+(?=\p{Lu})/u, '')) === query,
       text => plain(text).startsWith(query) && !/[\p{L}\p{N}]/u.test(plain(text)[query.length] || ' '),
       text => (' ' + low(text)).split(query).slice(0, -1).some(before => !/[\p{L}\p{N}]$/u.test(before)),
       text => query.length > 3 && low(text).includes(query),
@@ -468,7 +546,7 @@
     }
     return [];
   };
-  const isField = item => FIELDS.includes(item.role) || (/^(clickable|button)$/.test(item.role) && (/[▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more/.test(item.element.textContent) || /^(listbox|true|menu|dialog)$/.test(item.element.getAttribute('aria-haspopup') || '') || /select|dropdown|combo/i.test(item.element.getAttribute('class') || '')));
+  const isField = item => FIELDS.includes(item.role) || (/^(clickable|button)$/.test(item.role) && (!!T.dropdownOf(item.element) || /[▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more/.test(item.element.textContent) || /^(listbox|true|menu|dialog)$/.test(item.element.getAttribute('aria-haspopup') || '') || /select|dropdown|combo/i.test(item.element.getAttribute('class') || '')));
   const labelOf = element => {
     for (let node = element, climbs = 0; node?.parentElement && climbs < 4 && !/^(FORM|MAIN|BODY|TR|LI)$/.test(node.tagName); node = node.parentElement, climbs++) {
       for (let other = node.previousElementSibling, steps = 0; other && steps < 3; other = other.previousElementSibling, steps++) {
@@ -495,6 +573,37 @@
       return hit && T.composedContains(element, hit) && clean(element.innerText);
     });
   };
+  const blocksAround = (text, role) => {
+    const found = [];
+    for (const { element } of byVisibleText(text)) {
+      const own = clean(element.innerText).length;
+      for (let node = element, climbs = 0; node?.parentElement && climbs < 8 && !/^(BODY|MAIN|FORM)$/.test(node.tagName); node = node.parentElement, climbs++) {
+        if (clean(node.innerText).length <= own) continue;
+        const box = node.getBoundingClientRect();
+        const alike = [...node.parentElement.children].filter(other => other !== node && other.tagName === node.tagName && other.classList[0] === node.classList[0] && visible(other));
+        if (!alike.some(other => (place => place.top >= box.bottom - 2 || place.bottom <= box.top + 2)(other.getBoundingClientRect()))) continue;
+        if (!found.includes(node)) found.push(node);
+        break;
+      }
+    }
+    return found.map(element => ({ element, role, name: T.rowLabel(element), text: clean(element.innerText), guess: `nothing with "${clip(text, 40)}" is marked as a ${role}, so the smallest repeated block around it was read` }));
+  };
+  const ownWords = element => clean([...element.childNodes].map(node => (node.nodeType === 3 ? node.data : '')).join(' '));
+  const madeAppear = () => {
+    if (!offered?.words) return null;
+    const fresh = world().all.filter(element => !offered.words.has(ownWords(element)) && visible(element));
+    if (!fresh.length) return null;
+    const afloat = element => {
+      for (let node = element; node?.nodeType === 1 && !/^(BODY|HTML)$/.test(node.tagName); node = T.composedParent(node)) if (/absolute|fixed/.test(styleOf(node).position) || node.matches('dialog,[popover]')) return node;
+      return null;
+    };
+    const floating = [...new Set(fresh.map(afloat).filter(Boolean))].filter(box => controls().some(item => T.composedContains(box, item.element)));
+    if (floating.length === 1) return floating[0];
+    let box = fresh[0];
+    while (box && !fresh.every(element => T.composedContains(box, element))) box = T.composedParent(box);
+    const words = fresh.reduce((sum, element) => sum + ownWords(element).length, 0);
+    return box?.nodeType === 1 && !/^(BODY|HTML|MAIN)$/.test(box.tagName) && words * 2 > clean(box.innerText).length && controls().some(item => T.composedContains(box, item.element)) ? box : null;
+  };
   const landmarks = name => {
     const now = world();
     if (name === 'dialog' && now.modal) return [now.modal];
@@ -512,7 +621,7 @@
   const FITS = {
     type: ({ element, role }) => element.tagName !== 'SELECT' && (element.matches('input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=file],[type=image]),textarea') || element.isContentEditable || T.TEXT_INPUT_ROLES.has(role) || role === 'slider' || role === 'code editor'),
     check: ({ role }) => T.TOGGLE_ROLES.has(role),
-    select: ({ element, role }) => element.tagName === 'SELECT' || role === 'combobox' || role === 'select' || element.hasAttribute('aria-haspopup'),
+    select: ({ element, role }) => element.tagName === 'SELECT' || role === 'combobox' || role === 'select' || element.hasAttribute('aria-haspopup') || !!T.dropdownOf(element),
   };
   const titled = element => {
     const own = element && clean(element.innerText);
@@ -532,7 +641,7 @@
   let offered = null;
   const opening = id => {
     const element = alive(id);
-    offered = { at: performance.now(), element, opens: element.matches('[aria-haspopup]:not([aria-haspopup=false]),[aria-expanded],[role=combobox]'), known: new Set(world().all.filter(each => each.matches(OPTION) && visible(each))) };
+    offered = { at: performance.now(), element, opens: element.matches('[aria-haspopup]:not([aria-haspopup=false]),[aria-expanded],[role=combobox]'), known: new Set(world().all.filter(each => each.matches(OPTION) && visible(each))), words: new Set(['', ...world().all.filter(each => ownWords(each) && each.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map(ownWords)]), modal: world().modal };
   };
   const justOffered = (list, target) => {
     if (!offered?.opens || target.near || target.in || !list.some(item => LISTED.test(item.role)) || performance.now() - offered.at > 20_000) return list;
@@ -542,7 +651,7 @@
     return due ? list.filter(item => !LISTED.test(item.role)) : list;
   };
   const narrow = (list, target) => {
-    if (target.label) list = list.filter(item => low(leadOf(item.element)) === low(target.label));
+    if (target.label) list = list.filter(item => plain(leadOf(item.element)) === plain(target.label));
     if (target.in) {
       const inside = scopeFor(target.in);
       let held = list.filter(item => inside(item.element));
@@ -555,6 +664,7 @@
       const said = held.length !== 1 && list.length < 60 && place ? list.filter(item => low(placeOf(item)) === low(place)) : [];
       list = said.length ? said : around ? list.filter(item => T.composedContains(around, item.element)) : held;
     }
+    if (target.near && / \| /.test(target.near)) return target.near.split(' | ').map(part => part.trim()).filter(Boolean).reduce((left, near) => (left.length > 1 || left === list ? narrow(left, { near }) : left), list);
     if (target.near) {
       const words = low(target.near);
       const score = textOf => list.map(item => [item, closeness(item.element, words, textOf)]).filter(entry => entry[1]);
@@ -564,10 +674,17 @@
       const nearest = Math.min(...scored.map(entry => entry[1].climbs));
       const level = scored.filter(entry => entry[1].climbs === nearest);
       const tight = level.filter(([, { node }]) => !level.some(([, other]) => other.node !== node && T.composedContains(node, other.node)));
+      const named = tight.length > 1 ? tight.filter(([, { node }]) => [...node.querySelectorAll('*')].slice(0, 400).some(each => (each.textContent || '').length < words.length + 40 && low(each.innerText) === words)) : [];
+      if (named.length) return named.map(entry => entry[0]);
       if (scored.length || !list.length) return tight.map(entry => entry[0]);
       const parts = matchText(world().all.filter(element => element.matches(HEADINGS) && visible(element)), target.near, element => element.innerText).map(underHeading);
       const under = parts.length ? parts : [scopeFor(target.near)];
-      list = list.filter(item => under.some(inside => inside(item.element)));
+      const below = list.filter(item => under.some(inside => inside(item.element)));
+      if (below.length) return below;
+      const icons = controls().filter(item => low(item.name).includes(words) && !low(item.element.innerText).includes(words));
+      const close = icons.length ? score(node => icons.filter(item => T.composedContains(node, item.element)).map(item => item.name).join(' ')) : [];
+      const first = Math.min(...close.map(entry => entry[1].climbs));
+      list = close.filter(entry => entry[1].climbs === first).map(entry => entry[0]);
     }
     return list;
   };
@@ -604,6 +721,22 @@
   };
   const SELECTOR = /^(?:[a-z][\w-]*)?(?:[#.][a-z_][\w-]*|\[[a-z_][\w-]*(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[\w-]+))?\])/i;
   const tipFor = item => T.tipOf(item.element, item.name || '') || (item.name ? '' : T.hintOf(item.element) || '');
+  const TIPS = ['title', 'data-tooltip', 'data-original-title', 'data-tip', 'data-title'];
+  const withTips = (named, items, wanted) => {
+    const query = plain(wanted);
+    const exact = tier < 3 ? named : [];
+    const tipped = !query ? [] : items.filter(item => TIPS.some(name => plain(item.element.getAttribute(name) || '') === query) && !named.some(other => tier < 3 && (T.composedContains(other.element, item.element) || T.composedContains(item.element, other.element))));
+    if (!tipped.length) return named;
+    if (!exact.length) tier = 1;
+    return [...exact, ...tipped].sort((a, b) => (follows(a.element, b.element) ? -1 : 1));
+  };
+  const samePress = list => {
+    const nested = [...list].sort((one, other) => (T.composedContains(one.element, other.element) ? -1 : 1));
+    if (nested.some((item, at) => at && !T.composedContains(nested[at - 1].element, item.element))) return list;
+    const [outer, inner] = [nested[0].element, nested.at(-1).element].map(element => element.getBoundingClientRect());
+    const [x, y] = [(outer.left + outer.right) / 2, (outer.top + outer.bottom) / 2];
+    return x > inner.left && x < inner.right && y > inner.top && y < inner.bottom ? [nested.at(-1)] : list;
+  };
   const bySelector = (target, quiet) => {
     let found;
     try {
@@ -618,7 +751,9 @@
     const shown = element => known.has(element) || visible(element);
     const items = (found.some(shown) ? found.filter(shown) : found.filter(element => [...element.children].some(visible))).map(element => known.get(element) || { element, role: 'text', name: clip(clean(element.innerText), 200) });
     const apart = items.filter(item => !items.some(other => other !== item && T.composedContains(item.element, other.element)));
-    return narrow(target.text == null ? apart : matchText(apart, target.text, item => item.name), target);
+    if (target.text == null) return narrow(apart, target);
+    const named = matchText(apart, target.text, item => item.name);
+    return narrow(named.length ? named : matchText(apart.filter(item => !item.name), target.text, item => T.hintOf(item.element)), target);
   };
   const atPoint = ([x, y]) => {
     const [left, top] = x <= 1 && y <= 1 ? [x * innerWidth, y * innerHeight] : [x, y];
@@ -630,7 +765,22 @@
     return { id: idOf(item), at: [Math.max(1.01, left - box.left), Math.max(1.01, top - box.top)] };
   };
   const candidates = target => {
+    const list = lookUp(target);
+    const where = typeof target === 'object' && !pool && target.text != null && target.in;
+    if (list.length || !where || isEverywhere(where)) return list;
+    const inside = scopeFor(where);
+    const within = controls().filter(item => inside(item.element));
+    if (!within.length) return list;
+    pool = within;
+    try {
+      return lookUp({ ...target, in: undefined }).filter(item => inside(item.element));
+    } finally {
+      pool = null;
+    }
+  };
+  const lookUp = target => {
     if (typeof target === 'string') target = /^(f\d+)?e\d+$/.test(target) ? { id: target } : { text: target };
+    if (target.in && isEverywhere(target.in)) target = { ...target, in: undefined };
     if (typeof target.role === 'string' && target.role.includes('|')) {
       let best = null;
       for (const role of target.role.split('|').map(part => part.trim()).filter(Boolean)) {
@@ -648,6 +798,7 @@
       target = { ...target, role: same };
     }
     const found = matching(target);
+    if (target.label && target.text == null && !found.length) return candidates({ ...target, text: target.label, label: undefined });
     if (target.id || (found.length && !(target.area && found.every(item => item.role === 'text')))) return found;
     if (target.area && target.text && !target.role) {
       const areas = world().all.filter(element => plain(titleOf(element)) === plain(target.text) && visible(element));
@@ -683,19 +834,34 @@
       if (target.text != null) {
         const labelled = list.filter(item => [plain(item.name), uncounted(item.name)].includes(plain(target.text)));
         list = labelled.length ? labelled : matchText(list, target.text, item => item.text);
+        if (!list.length && target.reads) list = blocksAround(target.text, target.role);
+        if (!list.length && target.reads) {
+          const alike = controls().filter(item => item.role === 'clickable' && low(item.element.innerText).includes(low(target.text)));
+          list = alike.filter(item => !alike.some(other => other !== item && T.composedContains(item.element, other.element))).map(item => ({ ...item, guess: `nothing with "${clip(target.text, 40)}" is marked as a ${target.role}, so the control that holds it was read` }));
+        }
       }
     } else {
       if (LANDMARKS[target.role]) {
-        const found = landmarks(target.role);
+        const page = target.reads && target.role === 'main' && world().modal ? [...document.querySelectorAll('main,[role=main]')].filter(element => element.checkVisibility() && !T.composedContains(world().modal, element) && clean(element.innerText)) : [];
+        const found = page.length === 1 ? page : landmarks(target.role);
         const labelled = target.text == null ? [] : found.filter(element => low(titleOf(element)) === low(target.text));
         const named = target.text == null ? found : labelled.length ? labelled : found.filter(element => low(titleOf(element) + ' ' + element.innerText).includes(low(target.text)));
+        if (!named.length && target.reads && TABLES.includes(target.role)) {
+          const drawn = drawnTables().filter(({ element }) => target.text == null || low(element.innerText).includes(low(target.text)));
+          return drawn.length ? narrow(drawn.map(({ element, rows }) => ({ element, role: target.role, name: clip(clean(gatherText(element, 60)), 80), guess: `nothing here is marked as a ${target.role}, so ${rows} rows drawn in columns were read` })), target) : [];
+        }
+        if (!named.length && target.reads && target.text == null && /^(menu|listbox|dialog)$/.test(target.role)) {
+          const shown = madeAppear();
+          return shown ? [{ element: shown, role: target.role, name: clip(clean(gatherText(shown, 60)), 80), guess: `nothing here is marked as a ${target.role}, so what the last click made appear was read` }] : [];
+        }
         const outer = target.area && named.find(element => named.every(other => T.composedContains(element, other)));
         return (outer ? [outer] : named).map(element => ({ element, role: target.role, name: clip(titleOf(element) || clean(gatherText(element, 60)), 80) }));
       }
       const scope = /^(f\d+)?e\d+$/.test(target.in) && scopeFor(target.in);
       const all = scope ? controls().filter(item => scope(item.element)) : controls();
-      if (target.reads && target.text && !target.role && !all.some(item => plain(item.name) === plain(target.text))) {
-        const titles = world().all.filter(element => element.matches(HEADINGS) && visible(element) && plain(element.innerText) === plain(target.text));
+      if (target.reads && target.text && !target.role && !all.some(item => plain(item.name) === plain(target.text) && (T.foldOf(item.element) || !PRESSED.includes(item.role) || TICKED.includes(item.role) && item.role !== 'button'))) {
+        const headings = world().all.filter(element => element.matches(HEADINGS) && visible(element) && plain(element.innerText) === plain(target.text));
+        const titles = headings.length || all.some(item => plain(item.name) === plain(target.text)) ? headings : world().all.filter(element => isTitle(element) && visible(element) && plain(element.innerText) === plain(target.text));
         if (titles.length) return narrow(titles.map(element => ({ element, role: 'heading', name: clip(clean(element.innerText), 80) })), target);
       }
       if (target.role && !CONTROL_ROLES.has(target.role) && !all.some(item => item.role === target.role)) {
@@ -712,11 +878,16 @@
       }
       const wanted = target.role && [target.role, ...(ALIKE[target.role] || [])];
       list = wanted ? all.filter(item => wanted.includes(item.role)) : all.filter(item => item.role !== 'right-click area');
+      if (target.role === 'select' && target.text == null) {
+        const drops = list.filter(item => FITS.select(item));
+        if (drops.length) list = drops;
+      }
       if (FITS[target.fit]) {
         const able = list.filter(FITS[target.fit]);
         const named = target.text == null ? able : matchText(able, target.text, item => item.name, target.exact);
         const fitting = named.length ? narrow(target.is ? named.filter(item => states[target.is]?.(item.element)) : named, target) : [];
         if (fitting.length) list = able;
+        else if (target.fit === 'select' && target.text == null) list = list.filter(isField);
         else if (target.fit === 'check') list = list.filter(item => item.role !== 'link');
       }
       if (target.place) list = byVisibleText(target.text, true);
@@ -731,7 +902,21 @@
       if (target.text != null) {
         const kin = item => item.role === target.role || (/^menuitem/.test(target.role) && /^menuitem/.test(item.role));
         const strict = wanted && !target.exact ? matchText(list.filter(item => item.role === target.role), target.text, item => item.name) : [];
+        const pressable = list;
         list = strict.length && tier < 4 ? strict : matchText(list, target.text, item => item.name, target.exact);
+        if (!target.exact && !LISTED.test(target.role) && (!list.length || tier > 1)) {
+          const holding = pressable.filter(item => /^(clickable|button)$/.test(item.role) && plain(T.dropdownOf(item.element)?.value || '') === plain(target.text));
+          const loosely = holding.length || list.length ? holding : pressable.filter(item => /^(clickable|button)$/.test(item.role) && plain(T.dropdownOf(item.element)?.value || '').startsWith(plain(target.text)));
+          if (loosely.length) [list, tier] = [loosely, 1];
+        }
+        if (!target.exact && !target.field) {
+          const [named, held] = [list, tier];
+          list = withTips(list, pressable, target.text);
+          if (list !== named && named.length && (target.near || target.in || target.is)) {
+            const beside = narrow([...new Set([...named, ...list])].filter(item => !target.is || states[target.is]?.(item.element)), target);
+            if (!beside.some(item => list.includes(item))) [list, tier] = [named, held];
+          }
+        }
         if (!list.length && !target.exact && T.TEXT_INPUT_ROLES.has(target.role)) list = matchText(all.filter(item => item.role === target.role), target.text, item => T.rowContext(item.element, item.name));
         const ticks = new Set(list.filter(item => T.TOGGLE_ROLES.has(item.role)).map(item => item.element));
         if (ticks.size) list = list.filter(item => item.role !== 'clickable' || !ticks.has(item.element.closest('label')?.control));
@@ -762,13 +947,14 @@
         }
         const board = item => /^(drawing|canvas|map|code editor)$/.test(item.role);
         const wide = item => (board(item) || /^(clickable|right-click area)$/.test(item.role)) && plain(item.name) !== plain(target.text);
-        if (!target.role && !target.exact && (!list.length || list.every(wide))) {
+        if (!target.role && !target.exact && (!list.length || (list.every(wide) && !(tier === 2 && list.length === 1)))) {
           const words = byVisibleText(target.text, list.length > 0);
           if (!list.length || (words.length && list.every(item => board(item) || words.some(word => word.element !== item.element && T.composedContains(item.element, word.element))))) list = words;
         }
         if (!list.length && !target.exact && !target.field && (!wanted || T.TEXT_INPUT_ROLES.has(target.role))) {
           tier = 4;
-          list = all.filter(item => (wanted ? wanted.includes(item.role) : isField(item)) && low(shownIn(item.element)).includes(low(target.text)));
+          const typed = (target.typed || []).map(id => T.record(id)?.element.deref());
+          list = all.filter(item => (wanted ? wanted.includes(item.role) : isField(item)) && !typed.includes(item.element) && low(shownIn(item.element)).includes(low(target.text)));
         }
         if (target.picky && wanted && tier > 3) list = list.filter(item => item.role === target.role);
         if (!list.length && !target.exact && SELECTOR.test(target.text)) return bySelector({ ...target, css: target.text, text: undefined, role: undefined }, true);
@@ -785,6 +971,7 @@
     list = list.filter(item => !list.some(other => other !== item && T.composedContains(other.element, item.element) && plain(other.name) === plain(item.name) && (other.role !== 'clickable' || item.role === 'clickable')));
     list = list.filter(item => !(item.role === 'clickable' && list.some(other => other !== item && other.role !== 'clickable' && T.composedContains(item.element, other.element) && plain(other.name) === plain(item.name))));
     list = list.filter(item => item.element.tagName !== 'SELECT' || !list.some(other => drawnFor(item, other)));
+    if (list.length > 1 && list.length < 5 && target.text != null && !target.reads) list = samePress(list);
     if (list.length > 1) {
       const reachable = list.filter(item => !isBuried(item.element));
       if (reachable.length) list = reachable;
@@ -887,13 +1074,66 @@
   };
   const rankOf = element => +(/^H([1-6])$/.exec(element.tagName)?.[1] || element.getAttribute('aria-level') || 2);
   const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role=heading]';
-  const follows = (first, second) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const lifted = (node, root) => {
+    for (let at = node; at; ) {
+      const own = at.getRootNode();
+      if (own === root) return at;
+      at = own.host || own.defaultView?.frameElement;
+    }
+    return null;
+  };
+  const follows = (first, second) => {
+    const root = first.getRootNode();
+    if (root !== second.getRootNode()) {
+      const near = lifted(second, root);
+      if (near) second = near;
+      else first = lifted(first, second.getRootNode()) || first;
+    }
+    return !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
   const underHeading = heading => {
     const rank = rankOf(heading);
     const next = [...heading.getRootNode().querySelectorAll(HEADINGS)].find(other => follows(heading, other) && rankOf(other) <= rank && visible(other));
     return element => follows(heading, element) && (!next || !follows(next, element)) && !heading.contains(element);
   };
+  const isTitle = element => element.matches('legend,caption,dt') || (/(^|[-_\s])(title|heading|header|caption)($|[-_\s])/i.test(element.getAttribute('class') || '') && !element.querySelector(CONTROL_SELECTOR) && !element.querySelector('div,p,ul,table'));
+  const drawnTables = () => {
+    const { modal, all } = world();
+    const found = [];
+    for (const holder of all) {
+      if (holder.childElementCount < 3 || holder.childElementCount > 400 || (modal && !T.composedContains(modal, holder)) || holder.closest('nav,header,footer,svg') || !visible(holder)) continue;
+      const rows = [...holder.children].filter(row => row.childElementCount > 2 && row.childElementCount < 16 && visible(row));
+      if (rows.length < 3 || rows.length < holder.childElementCount * 0.7) continue;
+      const lefts = rows.slice(0, 8).map(row => [...row.children].map(cell => Math.round(cell.getBoundingClientRect().left)));
+      const lined = lefts.every(cells => cells.length === lefts[0].length && cells.every((left, at) => Math.abs(left - lefts[0][at]) < 3 && (!at || left > cells[at - 1])));
+      const worded = rows.slice(0, 8).every(row => [...row.children].filter(cell => clean(cell.innerText)).length > 1);
+      if (lined && worded) found.push({ element: holder, rows: rows.length });
+    }
+    return found;
+  };
+  const headingsShown = () => {
+    const { modal, all } = world();
+    const titles = all.filter(element => element.matches(HEADINGS) && (!modal || T.composedContains(modal, element)) && visible(element)).map(element => clip(clean(element.innerText), 40)).filter(Boolean);
+    return { names: [...new Set(titles)].slice(0, 12), more: Math.max(0, new Set(titles).size - 12), tables: landmarks('table').length };
+  };
+  const EVERYWHERE = /^(the )?((whole|entire|full) )?(page|screen|window|document|everywhere|anywhere)$/i;
+  const isEverywhere = where => {
+    const text = typeof where === 'string' ? where : where && !where.role && where.css == null ? where.text : '';
+    if (!EVERYWHERE.test(text || '')) return false;
+    return !world().all.some(element => (element.matches(HEADINGS) ? plain(element.innerText) === plain(text) : element.matches('section,fieldset,form,dialog,[role],[aria-label],[aria-labelledby]') && plain(titleOf(element)) === plain(text)) && visible(element));
+  };
+  const isPlace = where => {
+    if (!where || isEverywhere(where)) return true;
+    const text = typeof where === 'string' ? where : where.role || where.css != null ? '' : where.text;
+    try {
+      if (boxFor(where) || frameIn(where)) return true;
+      return !!text && !LANDMARKS[text] && (byVisibleText(text).length > 0 || controls().some(item => low(placeOf(item)) === low(text)));
+    } catch {
+      return true;
+    }
+  };
   const scopeFor = where => {
+    if (isEverywhere(where)) return () => true;
     const kind = typeof where === 'string' ? where : where?.role && Object.keys(where).length === 1 ? where.role : '';
     if (LANDMARKS[kind] === 'dialog') {
       const all = landmarks('dialog');
@@ -941,7 +1181,7 @@
     const name = clip(undouble(item.name), 80);
     const hint = item.name ? '' : T.hintOf(item.element);
     const tip = item.name && name.length <= 4 && T.tipOf(item.element, name);
-    return `[${freshId(item)}] ${item.role} ${item.name ? `"${name}"` : hint ? `(no name, maybe "${clip(hint, 50)}")` : '(no name)'}${tip ? ` (${tip})` : ''}${state}${around && low(around) !== low(name) ? ' in: ' + around : ''}`;
+    return `[${freshId(item)}] ${/^(clickable|button)$/.test(item.role) && T.dropdownOf(item.element) ? 'dropdown' : item.role} ${item.name ? `"${name}"` : hint ? `(no name, maybe "${clip(hint, 50)}")` : '(no name)'}${tip ? ` (${tip})` : ''}${state}${around && low(around) !== low(name) ? ' in: ' + around : ''}`;
   };
   const describeAll = items => {
     const lines = items.map(item => describe(item));
@@ -955,7 +1195,11 @@
       return title && !words(line).includes(title) ? `${line}, part of "${title}"` : line;
     });
   };
-  const BUSY_TEXT = /^(loading|checking|please wait|processing|saving|searching|verifying|fetching|working)\b.{0,40}$/i;
+  const BUSY_TEXT = /^((loading|please wait|verifying|fetching)\b.{0,40}|(checking|processing|saving|searching|working)\b.{0,40}(…|\.{3}))$/i;
+  const inWindow = element => {
+    const box = reachBox(element);
+    return box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
+  };
   const onScreen = element => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && element.getClientRects().length > 0;
   const inSight = element => {
     if (!visible(element)) return false;
@@ -1057,24 +1301,45 @@
     if (target.which != null && found.length) {
       const position = target.which === 'first' ? 0 : target.which === 'last' ? found.length - 1 : target.which - 1;
       const item = found[position];
-      return item ? { n: 1, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
+      return item ? { n: 1, guess: item.guess, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
     }
     const only = found.length === 1 ? found[0] : null;
-    return { rank, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
+    return { rank, guess: found[0]?.guess, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
   };
   const similar = target => {
     const words = low(target.text || target.near || '').split(' ').filter(word => word.length > 2 || /\d/.test(word));
     if (!words.length) return [];
     return controls().map(item => [item, words.filter(word => low(item.name + ' ' + tipFor(item)).includes(word)).length]).filter(entry => entry[1]).sort((a, b) => b[1] - a[1]).slice(0, 4).map(entry => describe(entry[0], true));
   };
+  const closestText = condition => {
+    const wanted = typeof condition === 'string' ? condition : condition.text;
+    const parts = text => [...new Set(low(text).match(/[\p{L}\p{N}]+/gu) || [])];
+    const words = parts(wanted || '');
+    if (words.length < 2 || condition.gone) return [];
+    const said = [...new Set([...pageText().split('\n'), ...controls().map(item => item.name)].map(clean).filter(line => line && line.length < 160))];
+    return said.map(line => [line, words.filter(word => parts(line).includes(word)).length / words.length]).filter(([line, share]) => share >= 0.6 && low(line) !== low(wanted)).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 2).map(([line]) => line);
+  };
+  const openDialog = () => {
+    const { modal } = world();
+    if (!modal) return null;
+    const buttons = controls().filter(item => /^(button|clickable|link|menuitem)$/.test(item.role) && item.name && T.composedContains(modal, item.element));
+    return { title: dialogTitle(), buttons: buttons.slice(0, 6).map(item => `${clip(item.name, 30)} ${idOf(item)}`), more: Math.max(0, buttons.length - 6) };
+  };
   const written = new WeakSet();
-  const pageText = () => {
+  const rendered = element => element.checkVisibility() || (styleOf(element).display === 'contents' && (!T.composedParent(element) || rendered(T.composedParent(element))));
+  const textUnder = root => [...root.childNodes].map(node => (node.nodeType === 3 ? node.nodeValue.trim() : node.nodeType === 1 && !SKIP_TAGS.has(node.tagName) && rendered(node) ? node.innerText || '' : '')).filter(Boolean).join('\n');
+  const fadedIn = (roots, everywhere) => {
+    const faded = roots.filter(element => styleOf(element).opacity === '0' && !element.matches(CONTROL_SELECTOR) && element.innerText?.trim() && (everywhere || inWindow(element)));
+    return faded.filter(element => !faded.some(other => other !== element && T.composedContains(other, element)));
+  };
+  const pageText = strict => {
     let text = document.body?.innerText || '';
     for (const element of world().all) {
       if (element.tagName === 'TEXTAREA' && element.value && !written.has(element) && visible(element)) text += '\n' + element.value;
-      if (element.tagName === 'IFRAME') text += '\n' + (sameOriginDocument(element)?.body?.innerText || '');
-      else if (shadowOf(element)) text += '\n' + [...shadowOf(element).children].map(child => child.innerText || '').join('\n');
+      if (element.tagName === 'IFRAME') text += '\n' + ((rendered(element) && sameOriginDocument(element)?.body?.innerText) || '');
+      else if (shadowOf(element) && rendered(element)) text += '\n' + textUnder(shadowOf(element));
     }
+    for (const element of fadedIn(world().all, strict)) text = text.replace(element.innerText.trim(), () => '');
     return text;
   };
   const heldIn = where => {
@@ -1094,6 +1359,7 @@
   };
   const sees = condition => {
     if (typeof condition === 'string') condition = { text: condition };
+    if (condition.in && isEverywhere(condition.in)) condition = { ...condition, in: undefined };
         let holds = true;
     if (condition.url) holds = [condition.url, ...alternatives(condition.url)].some(part => location.href.includes(part));
     if (holds && condition.title) holds = [condition.title, ...alternatives(condition.title)].some(title => low(document.title).includes(low(title)));
@@ -1106,7 +1372,7 @@
       holds = found.length > 0;
       if (!holds && condition.css != null && condition.text != null && !condition.role && !condition.near && !condition.in && !condition.is) {
         const boxes = [document.documentElement, document.body, ...world().all].filter(element => element?.matches(condition.css) && visible(element));
-        const words = boxes.map(element => low(element.matches('html,body') ? pageText() : element.innerText || '')).join('\n');
+        const words = boxes.map(element => low(element.matches('html,body') ? pageText(true) : element.innerText || '')).join('\n');
         holds = [condition.text, ...alternatives(condition.text)].some(text => words.includes(low(text)));
       }
       if (!holds && condition.in && condition.text != null && !condition.role && !condition.near && !condition.is) {
@@ -1116,7 +1382,7 @@
       if (holds && condition.gone && condition.role && condition.text && !found.some(item => item.role === condition.role) && (LANDMARKS[condition.role] || reader.wasListed(record => record.role === condition.role && low(record.name).includes(low(condition.text))))) holds = false;
     } else if (holds && condition.text != null) {
       const flat = text => ` ${low(text)} `.replace(/\s[^\p{L}\p{N}\s$€£+-]+(?=\s)/gu, ' ').replace(/\s+/g, ' ').trim();
-      const page = low(pageText() + '\n' + [...document.querySelectorAll('textarea[readonly],input[readonly]')].filter(element => element.type !== 'password' && visible(element)).map(element => element.value).join('\n'));
+      const page = low(pageText(true) + '\n' + [...document.querySelectorAll('textarea[readonly],input[readonly]')].filter(element => element.type !== 'password' && visible(element)).map(element => element.value).join('\n'));
       const wanted = [condition.text, ...alternatives(condition.text)];
       const month = text => /^\p{L}+\.? \d{4}$/u.test(low(text));
       const holdsMonth = (text, month) => text.split(month).slice(0, -1).some(before => !/\d(st|nd|rd|th|\.|º)?( of| de)? $/.test(before));
@@ -1154,16 +1420,26 @@
     for (const element of document.querySelectorAll(ASKED)) if (visible(element)) counts[nameOf(element, roleOf(element))] = (counts[nameOf(element, roleOf(element))] || 0) + 1;
     return counts;
   };
+  const PROBLEMS = '[role=alert],[aria-invalid=true],[aria-live=assertive]:not([role=dialog]),.error,.error-message,.field-error,.invalid-feedback,.form-error,[class*=error-message],[class*=errorMessage],[class*=error_message],[class*=error-summary]';
   const problems = known => {
     const now = known ? fieldCounts() : {};
     const fresh = Object.fromEntries(Object.entries(now).map(([name, count]) => [name, count - (known[name] || 0)]));
-    const found = [...document.querySelectorAll('[role=alert],[aria-invalid=true],[aria-live=assertive]:not([role=dialog]),.error,.error-message,.field-error,.invalid-feedback,.form-error,[class*=error-message],[class*=errorMessage],[class*=error_message],[class*=error-summary]')].filter(visible).map(element => {
+    const found = [...document.querySelectorAll(PROBLEMS)].filter(visible).map(element => {
       if (known && element.matches('[aria-invalid=true]') && element.matches(ASKED) && !clean(element.value ?? element.innerText) && fresh[nameOf(element, roleOf(element))]-- > 0) return '';
       if (element.matches('[aria-invalid=true]') && element.matches('input,select,textarea,[role]')) return `field "${nameOf(element, roleOf(element))}" is marked invalid${clean(element.validationMessage) ? ': ' + clean(element.validationMessage) : ''}`;
       const text = clip(clean(element.innerText), 200);
       return TROUBLE.test(text) || FAILED.test(element.getAttribute('class') || '') ? text : '';
     });
     return [...new Set(found.filter(Boolean))].slice(0, 6);
+  };
+
+  const dialogTrouble = () => {
+    const { modal } = world();
+    if (!modal) return null;
+    const inside = element => T.composedContains(modal, element);
+    const says = [...document.querySelectorAll(PROBLEMS)].filter(element => inside(element) && visible(element) && !element.matches('input,select,textarea')).map(element => clip(clean(element.innerText), 160)).filter(text => TROUBLE.test(text));
+    const empty = controls().filter(item => inside(item.element) && (isField(item) || item.role === 'select') && 'value' in item.element && !item.element.value && !item.element.disabled && (item.element.required || item.element.getAttribute('aria-required') === 'true' || /\*\s*$/.test(item.name)));
+    return { says: [...new Set(says)].slice(0, 3), empty: empty.slice(0, 6).map(item => clip(item.name, 60)) };
   };
 
   const DATE_TYPES = new Set(['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range']);
@@ -1177,11 +1453,13 @@
     for (let node = element.parentElement, climbs = 0; node && climbs < 6; node = node.parentElement, climbs++) {
       if (members.filter(member => node.contains(member)).length < 2) continue;
       const answers = members.map(member => clean(member.labels?.[0]?.innerText || member.innerText)).filter(Boolean);
-      const left = clean(answers.reduce((text, answer) => text.replace(answer, ''), clean(node.innerText)));
+      const pressed = [...node.querySelectorAll('button,[role=button],a[href]')].map(button => clean(button.innerText)).filter(Boolean);
+      const left = clean([...pressed, ...answers].reduce((text, answer) => text.replace(answer, ''), clean(node.innerText)));
       if (left.length > 3) return clip(left, 200);
     }
     return '';
   };
+  const hinted = element => !!element.placeholder && !element.labels?.length && !element.hasAttribute('aria-label') && !element.hasAttribute('aria-labelledby');
   const fields = scope => {
     const out = [];
     const seen = new Set();
@@ -1207,9 +1485,13 @@
       else if (isSlider(element)) out.push({ q: questionOf(element, role), t: 'slide', done: true, opt: true, id: idOf({ element, role, name: nameOf(element, role) }), v: element.getAttribute('aria-valuenow') });
       else if (element.matches('textarea,[contenteditable=true],[contenteditable=""],input:not([type=submit],[type=button],[type=file],[type=search],[type=image],[type=reset])')) {
         const described = (element.getAttribute('aria-describedby') || '').split(' ').map(id => (id && document.getElementById(id)?.innerText) || '').join(' ');
-        out.push({ q: questionOf(element, role), t: DATE_TYPES.has(element.type) ? 'set' : 'text', kind: element.type, done: !!(element.value ?? element.textContent), id: idOf({ element, role, name: nameOf(element, role) }), v: element.value ?? clean(element.innerText), opt: !element.required && element.getAttribute('aria-required') !== 'true', hint: clean((element.placeholder || '') + ' ' + described) });
+        out.push({ q: [questionOf(element, role), hinted(element) ? leadOf(element) : ''].filter(Boolean).join(' '), t: DATE_TYPES.has(element.type) ? 'set' : 'text', kind: element.type, done: !!(element.value ?? element.textContent), id: idOf({ element, role, name: nameOf(element, role) }), v: element.value ?? clean(element.innerText), opt: !element.required && element.getAttribute('aria-required') !== 'true', hint: clean((element.placeholder || '') + ' ' + described) });
       }
       else if (element.getAttribute('aria-haspopup') === 'listbox' || role === 'combobox') out.push({ q: T.groupLabel(element) || questionOf(element, role), t: 'pick', done: false, opt: true, id: idOf({ element, role, name: nameOf(element, role) }), v: clean(element.innerText) });
+      else if (/^(clickable|button)$/.test(role) && T.dropdownOf(element)) {
+        const drop = T.dropdownOf(element);
+        out.push({ q: drop.label || T.groupLabel(element) || leadOf(element) || drop.value, t: 'pick', done: !drop.empty, opt: true, id: idOf({ element, role, name: nameOf(element, role) }), v: drop.empty ? '' : drop.value });
+      }
     }
     return out;
   };
@@ -1246,6 +1528,8 @@
   const match = (scope, answers) => {
     const list = fields(scope).map(field => {
       const direct = answers.find(answer => /^(f\d+)?e\d+$/.test(answer.q) && (answer.q === field.id || field.o?.some(option => option.id === answer.q)));
+      const said = field.t === 'choice' && !field.o.some(option => YES_NO.test(low(option.n))) && answers.map(answer => ({ answer, option: /^(yes|true|on)$/i.test(String(answer.a).trim()) && field.o.find(option => option.id === answer.q || low(option.n) === low(answer.q)) })).find(each => each.option);
+      if (said) return { ...field, answer: { a: said.option.n, q: said.answer.q, cover: 1 } };
       return { ...field, answer: direct || answerFor(field.q, answers, field.t, field.o) };
     });
     for (const field of list) {
@@ -1606,9 +1890,86 @@
     if (whole.length <= (own ? 400 : 200)) return whole;
     return clip((own ? '' : link.origin) + link.pathname, 160) + (link.search ? '?…' : '');
   };
-  const laidOut = (root, links, keep) => {
+  const isToggle = element => element.matches('input[type=checkbox],input[type=radio]') || /^(switch|checkbox|radio|menuitemcheckbox|menuitemradio)$/.test(element.getAttribute('role') || '');
+  const isDrawnToggle = element => {
+    if (!T.toggleKind(element) || element.matches('[aria-haspopup],[aria-expanded]') || !(styleOf(element).cursor === 'pointer' || T.hasClickListener(element) || T.drawnOff(element))) return false;
+    for (let node = element.parentElement, climbs = 0; node && climbs < 4 && !clean(node.textContent); node = node.parentElement, climbs++) if (node.querySelector('input[type=checkbox],input[type=radio],[role=switch],[role=checkbox],[role=radio]')) return false;
+    return true;
+  };
+  const inProse = link => {
+    for (let node = link, climbs = 0; node?.parentElement && climbs < 3; node = node.parentElement, climbs++) {
+      const beside = [...node.parentElement.childNodes].filter(other => other !== node).some(other => other.nodeType === 3 && (other.nodeValue.match(/\p{L}{2,}/gu) || []).length > 1);
+      if (beside) return true;
+      if (!/^inline$/.test(styleOf(node.parentElement).display)) return false;
+    }
+    return false;
+  };
+  const TOGGLES = /^(switch|checkbox|radio)$/;
+  const UNTOLD = /^(right-click area|map|drawing|canvas|code editor|resize handle|drag handle)$/;
+  const idsFor = (root, max) => {
+    const words = element => clean(element.innerText);
+    const items = new Map();
+    const known = new Map();
+    const roleAt = element => {
+      if (!known.has(element)) known.set(element, items.get(element) || ((role => (role && (shown(element) || hoverOnly(element)) ? role : ''))(kindOf(element))));
+      return known.get(element);
+    };
+    const parts = element => everything(shadowOf(element) || element);
+    const holdsSame = element => {
+      const label = element.closest('label');
+      const said = words(element);
+      if (!said && T.toggleKind(element)) return false;
+      if (!said && label && [...label.querySelectorAll('input[type=checkbox],input[type=radio],[role=switch],[role=checkbox]')].some(other => other !== element)) return true;
+      if (!said) for (let node = T.composedParent(element), climbs = 0; node && node !== root && climbs < 4 && !words(node); node = T.composedParent(node), climbs++) if (TOGGLES.test(roleAt(node))) return true;
+      const inner = parts(element).filter(roleAt);
+      return said ? inner.length === 1 && words(inner[0]) === said : inner.some(other => TOGGLES.test(roleAt(other)));
+    };
+    const drawnInside = element => {
+      if (!T.toggleKind(element) || isToggle(element)) return false;
+      for (let node = T.composedParent(element), climbs = 0; node && node !== root && climbs < 4; node = T.composedParent(node), climbs++) if (T.toggleKind(node) && roleAt(node)) return true;
+      return false;
+    };
+    const done = new Set();
+    let room = max;
+    return {
+      spend: length => (room -= length),
+      mark: element => {
+        if (room < 0 || element === root || done.has(element)) return '';
+        const role = roleAt(element);
+        if (!role || UNTOLD.test(role) || drawnInside(element) || (role === 'link' && inProse(element)) || (element.tagName === 'TEXTAREA' && isSpare(element)) || (hoverOnly(element) && !shown(element))) return '';
+        const spots = role === 'clickable' && !items.has(element) && T.hasClickListener(element) ? T.itemsOf(element) : [];
+        for (const spot of spots) if (!kindOf(spot) && !spot.querySelector(CONTROL_SELECTOR) && shown(spot)) items.set(spot, role);
+        if (spots.length || (role === 'clickable' && holdsSame(element))) return '';
+        done.add(element);
+        const name = nameFor(element, role);
+        const bare = !words(element) && !element.matches('input,textarea,select') && !isToggle(element) && !T.toggleKind(element) && !element.querySelector('img[alt]:not([alt=""])');
+        const sign = !bare && name && /^(button|clickable|link|tab)$/.test(role) && words(element) && words(element).length < 4 && !low(name).includes(low(words(element)));
+        const state = /^(clickable|button|link|tab)$/.test(role) ? /(?:^| )(active|selected|current|expanded|collapsed|disabled)\b/.exec(T.stateOf(element, role, name || '').replace(/"[^"]*"/g, ''))?.[1] : '';
+        return ` ⟬${T.idFor(element, role, clip(name || '', 200))}⟭ ${state ? `(${state}) ` : ''}${bare ? clip(name || T.hintOf(element) || role, 60) : sign ? clip(name, 60) : ''} `;
+      },
+    };
+  };
+  const laidOut = (root, links, keep, max) => {
     const lines = [''];
-    const add = text => (lines[lines.length - 1] += text);
+    const ids = max ? idsFor(root, max) : null;
+    const tag = element => {
+      const id = ids?.mark(element);
+      if (id) lines[lines.length - 1] += id;
+    };
+    const marked = new Set();
+    const mark = node => {
+      const inner = node.tagName === 'LABEL' ? node.control : node.matches('input') ? node : node.querySelector('input[type=checkbox],input[type=radio]') || node;
+      const twin = !!inner && [inner.previousElementSibling, inner.nextElementSibling].some(other => marked.has(other) && inner.getAttribute('aria-hidden') === 'true');
+      if (!inner || twin || marked.has(inner) || [...marked].some(other => other !== node && T.composedContains(other, node)) || (node.closest('label')?.control && marked.has(node.closest('label').control))) return;
+      marked.add(inner).add(node);
+      tag(inner);
+      tag(node);
+      add(T.isOn(node.tagName === 'LABEL' ? inner : node) ? ' [x] ' : ' [ ] ');
+    };
+    const add = text => {
+      lines[lines.length - 1] += text.replace(/[⟬⟭]/g, ' ');
+      ids?.spend(text.length);
+    };
     const fresh = () => lines[lines.length - 1].trim() && lines.push('');
     const visit = node => {
       if (keep && !keep(node)) return;
@@ -1619,17 +1980,19 @@
         return;
       }
       if (node.nodeType !== 1 || SKIP_TAGS.has(node.tagName) || (!node.checkVisibility({ visibilityProperty: true }) && styleOf(node).display !== 'contents')) return;
+      if (styleOf(node).opacity === '0' && !node.matches(CONTROL_SELECTOR) && !node.querySelector('input,select,textarea') && inWindow(node)) return;
       if (node.tagName === 'BR') return void (node.closest('td,th,[role=cell],[role=gridcell]') ? add(' ') : fresh());
+      if (/^(SELECT|INPUT|TEXTAREA)$/.test(node.tagName) && !/^(checkbox|radio)$/.test(node.type)) tag(node);
       if (node.tagName === 'SELECT') return void add(` ${clean([...node.selectedOptions].map(option => option.text).join(', '))} `);
       if (node.tagName === 'IMG') return void (node.alt && add(` (${clip(clean(node.alt), 60)}) `));
       if (/^(INPUT|TEXTAREA)$/.test(node.tagName)) {
-        if (/^(checkbox|radio)$/.test(node.type)) return void add(node.checked ? ' [x] ' : ' [ ] ');
+        if (/^(checkbox|radio)$/.test(node.type)) return void mark(node);
         if (!/^(button|submit|hidden|image|reset)$/.test(node.type)) return void add(` [${T.isMasked(node) ? 'hidden' : clean(node.value)}] `);
         return void add(` ${clean(node.value)} `);
       }
       const role = node.getAttribute('role');
+      if (isToggle(node) || isDrawnToggle(node) || (node.tagName === 'LABEL' && /^(checkbox|radio)$/.test(node.control?.type) && !node.control.checkVisibility({ visibilityProperty: true }))) mark(node);
       if (node.hasAttribute('aria-label') && (role === 'img' || CELLS.has(role) || /^T[DH]$/.test(node.tagName)) && !clean(node.textContent) && !node.querySelector('img[alt],input,select,textarea,[aria-label]')) add(` (${clip(clean(node.getAttribute('aria-label')), 60)}) `);
-      if (node.getAttribute('aria-pressed') === 'true') add(' (pressed) ');
       const display = styleOf(node).display;
       const cell = CELLS.has(role) || display === 'table-cell';
       const inRow = cell || !!node.closest('tr,[role=row]');
@@ -1638,6 +2001,8 @@
       if (block || row) fresh();
       else if (cell && (lines[lines.length - 1].trim() || hasCellBefore(node))) add(' | ');
       else if (!/^inline$/.test(display)) add(' ');
+      if (!isToggle(node) && node.tagName !== 'LABEL' && !(cell || row)) tag(node);
+      if (node.getAttribute('aria-pressed') === 'true') add(' (pressed) ');
       const inner = node.tagName === 'IFRAME' ? sameOriginDocument(node)?.body : null;
       for (const child of inner ? inner.childNodes : T.childrenOf(node)) visit(child);
       if (links && node.tagName === 'A' && node.href) add(` <${shortAddress(node)}> `);
@@ -1645,12 +2010,26 @@
       else if (!/^inline$/.test(display)) add(' ');
     };
     visit(root);
-    return lines.map(clean).filter(Boolean).join('\n');
+    return lines.map(clean).filter(Boolean).join('\n').replace(/⟬(\S+?)⟭/g, '[$1]');
   };
   const sectionUnder = heading => {
-    const inside = underHeading(heading);
-    let root = heading.parentElement;
-    while (root && root !== document.body && clean(root.innerText).length < clean(heading.innerText).length + 20) root = root.parentElement;
+    const ranked = heading.matches(HEADINGS);
+    const rivals = [...heading.getRootNode().querySelectorAll(ranked ? HEADINGS : heading.tagName)].filter(other => other !== heading && (ranked ? rankOf(other) <= rankOf(heading) : other.matches(HEADINGS) || other.getAttribute('class') === heading.getAttribute('class')) && visible(other));
+    const next = rivals.find(other => follows(heading, other));
+    const inside = ranked ? underHeading(heading) : element => follows(heading, element) && (!next || !follows(next, element)) && element !== next;
+    const under = heading.getBoundingClientRect().bottom - 4;
+    let root = null;
+    let beside = null;
+    for (let node = heading, climbs = 0; climbs < 9 && node.parentElement && node !== document.body; node = node.parentElement, climbs++) {
+      const parent = node.parentElement;
+      const after = [...parent.children].filter(other => follows(node, other) && inside(other) && other !== next && visible(other) && (clean(other.innerText) || other.querySelector(CONTROL_SELECTOR)));
+      const below = after.filter(other => other.getBoundingClientRect().top >= under);
+      if (below.length) root = parent;
+      else if (after.length) beside ||= parent;
+      if (rivals.some(other => parent.contains(other) && !node.contains(other)) || /^(BODY|MAIN)$/.test(parent.tagName) || parent.matches('dialog,[role=dialog]')) break;
+      if (below.length && (below.reduce((sum, other) => sum + clean(other.innerText).length, 0) > 40 || below.some(other => other.matches('table,ul,ol,form') || other.querySelector('table,li,input,[role=row]')))) break;
+    }
+    root ||= beside || heading.parentElement;
     if (!root) return null;
     return { root, keep: node => node === heading || heading.contains(node) || node.contains(heading) || inside(node) };
   };
@@ -1668,19 +2047,26 @@
     }).sort((one, other) => one.top - other.top || one.left - other.left);
     return lines.length ? `Shapes, by their middle (usable as at):\n${lines.slice(0, 80).map(line => line.text).join('\n')}${lines.length > 80 ? `\n(${lines.length - 80} more)` : ''}` : '';
   };
-  const valueOf = (id, { links = false, max = 6000 } = {}) => {
+  const valueOf = (id, { links = false, max = 6000, ids = false } = {}) => {
     const element = alive(id);
     const shapes = element.matches('input,textarea,select') ? '' : shapesOf(element);
     const drawnOnly = shapes && !controls().some(item => item.element !== element && T.composedContains(element, item.element) && !item.element.closest('svg')) && !everything(element).some(each => !each.closest('svg') && [...each.childNodes].some(node => node.nodeType === 3 && node.data.trim()) && visible(each));
     if (drawnOnly) return clip(shapes, max);
-    const section = element.matches(HEADINGS) ? sectionUnder(element) : null;
+    const fold = !element.matches(HEADINGS) && T.foldOf(element);
+    if (fold && fold.panel && !fold.open) return `${clean(element.innerText)} (collapsed: click it to open it)`;
+    const section = fold?.panel ? { root: fold.panel, keep: () => true, title: clean(element.innerText) } : element.matches(HEADINGS) || T.record(id)?.role === 'heading' ? sectionUnder(element) : null;
     if (section || shapes || isBig(element)) {
       const name = clean(element.innerText);
-      let body = section ? laidOut(section.root, links, section.keep) : laidOut(element, links);
-      for (let depth = 0; section && [name, ''].includes(clean(body)) && section.root !== document.body && section.root.parentElement && depth < 8; depth++) body = laidOut((section.root = section.root.parentElement), links, section.keep);
+      let body = section ? laidOut(section.root, links, section.keep, ids && max) : laidOut(element, links, undefined, ids && max);
+      if (section?.title) body = `${section.title}\n${body}`;
+      for (let depth = 0; section && !section.title && [name, ''].includes(clean(body)) && section.root !== document.body && section.root.parentElement && depth < 8; depth++) body = laidOut((section.root = section.root.parentElement), links, section.keep, ids && max);
       const laid = body.replace(/(?:[ \t]*\|){3,}[ \t]*$/gm, ' |').replace(/(?:^[ \t|]*\|[ \t|]*(?:\n|$)){3,}/gm, block => `(${block.trim().split('\n').length} empty rows)\n`);
       const text = [laid.trimEnd(), shapes].filter(Boolean).join('\n');
       return text.length > max ? `${text.slice(0, max)}\n(cut: ${max} of ${text.length} characters; read a smaller part, or set max)` : text;
+    }
+    if (isToggle(element)) {
+      const words = element.matches('input') ? '' : clean(element.innerText);
+      return (T.isOn(element) ? 'on' : 'off') + (/[\p{L}\p{N}]/u.test(words) ? `: ${clip(words, 4000)}` : '');
     }
     const field = element.matches('input,textarea,select') || element.isContentEditable;
     const value = !field && !clean(element.innerText ?? '') ? T.record(id)?.name || nameOf(element, roleOf(element)) || '' : 'value' in element && /^(INPUT|TEXTAREA)$/.test(element.tagName) ? (T.isMasked(element) ? `(hidden, ${element.value.length} characters)` : element.value) : element.tagName === 'SELECT' ? element.selectedOptions[0]?.text : element.innerText;
@@ -1705,11 +2091,88 @@
     return Math.round(rest);
   };
   const tick = id => {
-    const element = alive(id);
+    const holder = tickHolder(alive(id));
+    return holder ? { on: T.isOn(holder), opens: /^menuitem/.test(roleOf(holder)), once: holder.type === 'radio' || holder.hasAttribute('aria-pressed') || /^(radio|menuitemradio)$/.test(roleOf(holder)) } : null;
+  };
+  const tickHolder = element => {
     if (/^menuitem(checkbox|radio)$/.test(roleOf(element)) && !element.hasAttribute('aria-checked')) return null;
     const input = element.matches('input[type=radio],input[type=checkbox]') ? element : element.tagName === 'LABEL' ? element.control : null;
-    const holder = input && /radio|checkbox/.test(input.type) ? input : (T.TOGGLE_ROLES.has(kindOf(element)) && kindOf(element) !== 'option') || element.hasAttribute('aria-pressed') ? element : null;
-    return holder ? { on: T.isOn(holder), opens: /^menuitem/.test(roleOf(holder)), once: holder.type === 'radio' || holder.hasAttribute('aria-pressed') || /^(radio|menuitemradio)$/.test(roleOf(holder)) } : null;
+    const own = input && /radio|checkbox/.test(input.type) ? input : (T.TOGGLE_ROLES.has(kindOf(element)) && kindOf(element) !== 'option') || element.hasAttribute('aria-pressed') ? element : null;
+    const around = !own && !input && !element.closest('a[href],button,select,textarea,input,summary,[contenteditable=true],[role=button],[role=link]') ? element.closest('label')?.control : null;
+    return own || (around && /^(radio|checkbox)$/.test(around.type) ? around : null);
+  };
+  const ARROWS = /[\s▾▼▿⌄˅🞃]+$/u;
+  const titleBefore = element => {
+    for (let node = element, climbs = 0; node && climbs < 5 && !/^(BODY|MAIN|HTML|FORM)$/.test(node.tagName); node = T.composedParent(node), climbs++) {
+      for (let before = node.previousElementSibling; before; before = before.previousElementSibling) {
+        const lines = SKIP_TAGS.has(before.tagName) || !visible(before) ? [] : (before.innerText || '').split('\n').map(clean).filter(line => /\p{L}/u.test(line));
+        if (lines.length === 1) return low(before.textContent) === low(lines[0]) ? clean(before.textContent) : lines[0];
+        if (lines.length) return lines.length < 4 ? lines[0] : leadOf(element);
+      }
+    }
+    return '';
+  };
+  const pickedAt = new Map();
+  const drawnAs = new WeakMap();
+  let drawings = 0;
+  const faceOf = (id, picks) => {
+    const face = faceAt(id, picks);
+    if (!face) return face;
+    const element = T.record(id)?.element.deref();
+    if (element && !drawnAs.has(element)) drawnAs.set(element, ++drawings);
+    return { ...face, url: location.href, drawn: drawnAs.get(element) || 0 };
+  };
+  const faceAt = (id, picks) => {
+    let element;
+    try {
+      element = alive(id);
+    } catch (error) {
+      const was = pickedAt.get(id);
+      const now = was?.path && follow(was.path);
+      const face = now && visible(now) ? pickFace(now, id, true) : null;
+      if (face && face.name === was.name) return face;
+      throw error;
+    }
+    const told = text => clip(clean(text), 40);
+    const field = fieldIn(element);
+    const holder = tickHolder(element);
+    const named = (source, name) => {
+      const role = kindOf(source) || roleOf(source);
+      const title = name.length > 40 ? titleBefore(source.closest('label') || source) : '';
+      if (title && low(name).startsWith(low(title))) name = title;
+      const twins = controls().filter(item => !T.composedContains(item.element, source) && !T.composedContains(source, item.element) && item.role === role && clean(item.name) === clean(name)).length;
+      const place = twins ? T.rowContext(source, name) || T.sectionOf(source, name) : '';
+      return told(name.replace(/[\s:*]+$/, '')) + (place && low(place) !== low(name) ? ` (${told(place)})` : '');
+    };
+    if (holder) {
+      const role = roleOf(holder);
+      const row = role === 'checkbox' && !T.groupLabel(holder) && !!T.rowContext(holder, nameOf(holder, role));
+      if (/^(radio|menuitemradio)$/.test(role) || holder.type === 'radio') {
+        const box = holder.closest('[role=radiogroup],fieldset,[role=menu]');
+        const peers = controls().filter(item => item.role === role && (holder.name ? item.element.name === holder.name && item.element.form === holder.form : (item.element.closest('[role=radiogroup],fieldset,[role=menu]') || item.element.parentElement) === (box || holder.parentElement)));
+        const group = T.groupLabel(holder) || groupQuestion(holder, peers.map(item => item.element));
+        return { key: `${holder.name || ''}|${group}|${peers.length && idOf(peers[0])}`, kind: 'radio', name: told(group.replace(/[\s:*]+$/, '')), value: told(peers.find(item => T.isOn(item.element))?.name || '') };
+      }
+      const name = nameOf(holder, role) || T.hintOf(holder) || T.groupLabel(holder);
+      return { key: id, kind: 'toggle', name: named(holder, name), value: T.isOn(holder) ? 'on' : 'off', row };
+    }
+    if (element.tagName === 'SELECT') return { key: id, kind: 'select', name: named(element, nameOf(element, 'select') || T.groupLabel(element) || leadOf(element)), value: told([...element.selectedOptions].map(option => clean(option.text)).join(', ')) };
+    if (roleOf(element) === 'slider') return { key: id, kind: 'slider', name: named(element, nameOf(element, 'slider') || leadOf(element)), value: told(element.getAttribute('aria-valuetext') || (element.tagName === 'INPUT' ? element.value : element.getAttribute('aria-valuenow')) || '') };
+    if (field) return isSecret(field) || /^(file|submit|button|reset|image|hidden)$/.test(field.type) ? null : { key: id, kind: 'text', name: named(field, nameOf(field, roleOf(field)) || leadOf(field)), value: clean(field.value).slice(0, 3000), whole: field.value };
+    if (element.isContentEditable) return { key: id, kind: 'text', name: named(element, clean(element.getAttribute('aria-label')) || leadOf(element)), value: clean(element.innerText).slice(0, 3000), whole: clean(element.innerText) };
+    const face = pickFace(element, id, picks);
+    if (face) pickedAt.set(id, { path: face.name ? pathTo(element) : null, name: face.name });
+    return face;
+  };
+  const pickFace = (element, id, picks) => {
+    const told = text => clip(clean(text), 40);
+    const text = (element.innerText || '').trim();
+    if (!picks && !/^(listbox|menu|true)$/.test(element.getAttribute('aria-haspopup') || '') && !element.hasAttribute('aria-expanded') && roleOf(element) !== 'combobox' && !ARROWS.test(text)) return null;
+    const value = clean(text).replace(ARROWS, '');
+    if (value.length > 60) return null;
+    const label = T.textOfIds(element, 'aria-labelledby') || clean(element.getAttribute('aria-label')) || clean(element.labels?.[0]?.innerText);
+    const own = label && clean(label.replace(ARROWS, '').replace(value, '')) ? label.replace(value, '') : titleBefore(element) || leadOf(element);
+    return { key: id, kind: 'pick', picks: !!picks, name: told(own.replace(/[\s:*]+$/, '')), value: told(value) };
   };
 
   const OPTION = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem],li';
@@ -1737,12 +2200,14 @@
   let before = new Set();
   const isOpen = id => {
     const element = alive(id);
+    if (!element.hasAttribute('aria-expanded') && T.dropdownOf(element)?.open) return true;
     if (element.getAttribute('aria-expanded') !== 'true' || element.matches('input:not([readonly]),textarea:not([readonly])')) return false;
     return popupsOf(element).some(popup => visible(popup) && clean(popup.innerText)) || listed().some(item => item.matches('[role=option]'));
   };
   const popupsOf = element => (element.getAttribute('aria-controls') || element.getAttribute('aria-owns') || '').split(' ').map(each => each && document.getElementById(each)).filter(Boolean);
   const markOptions = (open, id) => {
-    const popups = open ? popupsOf(alive(id)) : [];
+    const own = open && !popupsOf(alive(id)).length && T.popupBy(alive(id));
+    const popups = own ? [own] : open ? popupsOf(alive(id)) : [];
     before = new Set(open && !popups.length ? [] : listed().filter(element => !element.matches('[role=option]') && !popups.some(popup => popup.contains(element))));
     return before.size;
   };
@@ -1768,7 +2233,20 @@
     const stacked = rows.length > 1 && rows.every((row, index) => row.tagName === rows[0].tagName && (!index || row.getBoundingClientRect().top >= rows[index - 1].getBoundingClientRect().bottom - 2));
     return stacked ? rows : [];
   };
-  const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id)).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
+  const redrawn = () => {
+    const old = new Set([...before].filter(element => !element.isConnected && !element.matches('[role=option]')).map(element => `${element.tagName} ${clean(element.textContent)}`));
+    return element => old.has(`${element.tagName} ${clean(element.textContent)}`);
+  };
+  const tickNames = id => {
+    const opener = alive(id);
+    const ticks = controls().filter(item => /^(checkbox|switch|radio)$/.test(item.role) && item.name && visible(item.element));
+    for (let node = T.composedParent(opener), climbs = 0; node && climbs < 4 && !/^(BODY|MAIN|HTML)$/.test(node.tagName); node = T.composedParent(node), climbs++) {
+      const near = ticks.filter(item => T.composedContains(node, item.element));
+      if (near.length) return near.slice(0, 25).map(item => clip(item.name, 60));
+    }
+    return [];
+  };
+  const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id).filter((same => element => !same(element))(redrawn()))).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
   const option = (wanted, id, early) => {
     const items = optionItems(id).filter(element => element.matches(OPTION) || element.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio]').length < 2);
     const search = elements => matchOption(elements.map(element => ({ element, role: kindOf(element) || roleOf(element) || 'option', name: clip(clean(element.innerText), 200) })), wanted, item => item.name);
@@ -1788,6 +2266,57 @@
     } catch {}
     return !!element?.matches('input:not([readonly]),textarea:not([readonly])') || !!document.activeElement?.matches('input:not([readonly]),textarea:not([readonly]),[contenteditable=true]');
   };
+  const heldByCursor = id => {
+    const field = deepActive();
+    const own = field?.matches('input:not([readonly]),textarea:not([readonly])') ? field : fieldIn(alive(id));
+    return own && own === field && !isSecret(own) ? clip(clean(own.value), 80) : '';
+  };
+  const radioIn = (target, wanted) => {
+    const radios = controls().filter(item => item.role === 'radio');
+    if (!radios.length) return null;
+    const holder = item => item.element.closest('[role=radiogroup],fieldset') || item.element.parentElement?.parentElement;
+    const together = item => radios.filter(other => (item.element.name ? other.element.name === item.element.name && other.element.form === item.element.form : !other.element.name && holder(other) === holder(item)));
+    const groups = new Map();
+    for (const item of radios) if (![...groups.values()].flat().includes(item)) groups.set(item, together(item));
+    const bare = text => low(text || '').replace(/[\s:*]+$/, '');
+    let found = [...groups.values()];
+    if (target.id) {
+      const element = alive(target.id);
+      if (roleOf(element) !== 'radio' && !element.matches('fieldset,[role=radiogroup],[role=group]')) return null;
+      found = found.filter(members => members.some(item => item.element === element || element.contains(item.element)));
+    } else {
+      if (target.css != null || target.text == null || (target.role && !/^(radio|radiogroup|group|fieldset)$/.test(target.role))) return null;
+      if (target.in) {
+        const inside = scopeFor(target.in);
+        found = found.filter(members => inside(members[0].element));
+      }
+      if (target.near) found = found.filter(members => closeness(members[0].element, low(target.near)));
+      const named = members => bare(T.groupLabel(members[0].element) || groupQuestion(members[0].element, members.map(item => item.element))) === bare(target.text);
+      const own = target.role === 'radio' ? found.filter(members => members.some(item => low(item.name) === low(target.text))) : [];
+      if (!own.length && controls().some(item => item.role !== 'radio' && (isField(item) || /^(select|combobox)$/.test(item.role)) && bare(item.name) === bare(target.text))) return null;
+      found = own.length ? own : found.filter(named);
+    }
+    if (found.length !== 1) return null;
+    const [members] = found;
+    const fits = matchOption(members, String(wanted), item => clean(item.name || item.element.value));
+    return fits.length === 1 ? { id: idOf(fits[0]) } : { names: members.map(item => clip(clean(item.name || item.element.value), 60)), many: fits.length };
+  };
+  const choiceMarked = (optionId, wanted, fresh) => {
+    let element;
+    try {
+      element = reader.resolve(optionId);
+    } catch {
+      return false;
+    }
+    if (!fresh && !low(element.textContent).includes(low(wanted)) && !alternatives(wanted).some(each => low(element.textContent).includes(low(each)))) return false;
+    const item = element.closest('[role=option],[role=menuitemradio],[role=menuitemcheckbox],li') || element;
+    const peers = [...(item.parentElement?.children || [])].filter(other => other !== item);
+    const CHECK = '[class*=check i]:not(input),[data-icon*=check i],[class*=tick i]';
+    const signed = each => /^\s*[✓✔☑]|[✓✔☑]\s*$/.test(each.textContent) || [...each.querySelectorAll(CHECK)].some(sign => sign.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !/uncheck/i.test(sign.getAttribute('class') || ''));
+    const named = each => [each.getAttribute('aria-selected'), each.getAttribute('aria-checked')].includes('true') || !!each.querySelector('input:checked') || /(^|[\s_-])(is-?)?(selected|checked|chosen)(?=$|\s)/i.test(each.getAttribute('class') || '');
+    return [signed, named].some(test => test(item) && !(peers.length && peers.every(test)));
+  };
+  const optionsShown = id => optionItems(id).length > 0;
   const showsChoice = (id, wanted) => {
     const several = alternatives(wanted).map(each => showsChoice(id, each));
     if (several.length) return several.includes(true) || (several.includes(null) ? null : false);
@@ -2188,8 +2717,10 @@
   const choiceIn = (id, opener) => {
     const item = alive(id);
     const from = stillThere(opener);
-    if (!from || from === item || from.matches('input,textarea,select')) return null;
+    if (!from || from === item || from.contains(item) || from.matches('input,textarea,select') || (item.matches('button,a,input,[role=button]') && !T.dropdownOf(from) && !from.matches('[aria-haspopup],[role=combobox]'))) return null;
     if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
+    const { modal } = world();
+    if (modal && T.composedContains(modal, item) && !T.composedContains(modal, from)) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
     if (!shown || !picked || low(shown) === low(picked)) return null;
@@ -2200,9 +2731,14 @@
     }
     return null;
   };
+  const twinHolds = (id, text) => {
+    const { role, name } = T.record(id) || {};
+    const holders = name ? controls().filter(item => item.element !== T.record(id).element.deref() && item.role === role && clean(item.name) === clean(name) && item.element.value === text) : [];
+    return holders.length === 1 ? idOf(holders[0]) : '';
+  };
   const choiceLost = (id, opener, shown) => {
     const from = stillThere(opener);
-    return !!from && !stillThere(id) && low(wordsOn(from)) === low(shown);
+    return !!from && !stillThere(id) && low(wordsOn(from)) === low(shown) && !choiceMarked(id, T.record(id)?.name || '');
   };
   const mayPrint = id => {
     const element = alive(id);
@@ -2420,12 +2956,49 @@
     }
     return true;
   };
+  const displaced = new Map();
+  const holdStill = id => {
+    for (let node = T.composedParent(alive(id)); node?.nodeType === 1; node = T.composedParent(node)) {
+      const root = node === node.ownerDocument.documentElement;
+      const style = [node, ...(root ? [node.ownerDocument.body] : [])].map(styleOf);
+      const held = root ? node.ownerDocument.scrollingElement : node.tagName === 'BODY' ? null : node;
+      if (!held || displaced.has(held)) continue;
+      const [down, across] = [style.some(each => each.overflowY === 'hidden') && held.scrollHeight > held.clientHeight, style.some(each => each.overflowX === 'hidden') && held.scrollWidth > held.clientWidth];
+      if (down || across) displaced.set(held, { down, across, from: [held.scrollLeft, held.scrollTop] });
+    }
+    return displaced.size > 0;
+  };
+  const putBack = () => {
+    const { modal } = world();
+    const active = deepActive();
+    const typing = active?.matches('input,textarea,select') || active?.isContentEditable;
+    for (const [node, { down, across, from: [left, top], left: at }] of displaced) {
+      const moved = [down && node.scrollTop !== top, across && node.scrollLeft !== left];
+      if (!node.isConnected || !moved.includes(true) || (at && ((moved[0] && Math.abs(node.scrollTop - at[1]) > 1) || (moved[1] && Math.abs(node.scrollLeft - at[0]) > 1)))) {
+        displaced.delete(node);
+        continue;
+      }
+      if ((modal && modal !== offered?.modal) || offers().length || (typing && T.composedContains(node, active)) || (offered?.words && floats(madeAppear() || document.body))) continue;
+      if (moved[0]) node.scrollTop = top;
+      if (moved[1]) node.scrollLeft = left;
+      displaced.delete(node);
+    }
+    return displaced.size === 0;
+  };
   const scrollTo = id => alive(id).scrollIntoView({ block: 'center', behavior: 'instant' });
   const reachOf = (element, sideways) => {
     const style = styleOf(element);
     const room = sideways ? element.scrollWidth - element.clientWidth : element.scrollHeight - element.clientHeight;
     const backwards = sideways ? style.direction === 'rtl' || element.scrollLeft < 0 : element.scrollTop < 0 || (/flex/.test(style.display) && style.flexDirection === 'column-reverse');
     return { low: backwards ? -room : 0, high: backwards ? 0 : room, now: sideways ? element.scrollLeft : element.scrollTop, view: sideways ? element.clientWidth : element.clientHeight };
+  };
+  const sharedScroller = target => {
+    let found = [];
+    try {
+      found = candidates(target);
+    } catch {}
+    const holders = new Set(found.map(item => scrollersOf(item.element).find(node => node.scrollHeight > node.clientHeight + 4)));
+    return found.length > 1 && holders.size === 1 && !holders.has(undefined) ? idOf(found[0]) : '';
   };
   const scrollerFor = (id, sideways) => {
     if (!id) {
@@ -2493,6 +3066,11 @@
     }
     return [0.2, 0.5, 0.8].some(part => /^(IMG|CANVAS|IFRAME|FRAME|VIDEO|svg)$/.test(document.elementFromPoint(innerWidth * part, innerHeight * part)?.tagName || ''));
   };
+  const hasFocus = (id, around) => {
+    const element = alive(id);
+    const held = deepActive();
+    return !!held && held !== document.body && (T.composedContains(element, held) || (!!around && T.composedContains(held, element)));
+  };
   const isPicked = id => {
     const element = alive(id);
     if (roleOf(element) === 'gridcell' && element.contains(deepActive())) return true;
@@ -2525,18 +3103,22 @@
     const value = field.value ?? field.innerText;
     lastTyped = new WeakRef(field);
     const active = field.getRootNode().activeElement;
-    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && !tailTwice(clean(value), clean(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)), masked: /\d[-./ ]\d|\p{L}{3}/u.test(text) && /\d{4}/.test(text) && maskLeft(clean(value)) };
+    return { value: field.type === 'password' ? '(hidden)' : clip(clean(value), 80), whole: field.type === 'password' ? value.length >= text.length : squash(value).includes(squash(text)) && !doubled(squash(value), squash(text), squash(old)) && !tailTwice(clean(value), clean(text)) && (squash(text) !== '' || String(value).includes(text)), focused: active === field || field.contains(active), otherDay: strayDay(text, clean(value)), masked: isDay(text) && maskLeft(clean(value)), size: String(value).length, replaced: !written.has(field) };
   };
+  const DAY_WORDS = /(?<!\p{L})(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\p{L}{0,6}\.?|(?<!\p{L})(mon|tue|wed|thu|fri|sat|sun)\p{L}{0,6}\.?|(?<!\p{L})(st|nd|rd|th|of|at|to|until|till|and|through|from|am|pm|de|um|uhr|bis|h|t|z|gmt|utc)(?!\p{L})/giu;
+  const isDay = text => /\d{4}/.test(text) && !/\p{L}/u.test(String(text).replace(/(\d)(st|nd|rd|th|am|pm|h|t|z)(?!\p{L})/giu, '$1').replace(DAY_WORDS, ' ')) && (String(text).match(/\d+/g) || []).length <= 14;
   const maskLeft = value => /\d/.test(value) && (/(^|[^\p{L}])(dd|mm|y{2,4}|tt|j{2,4})(?!\p{L})/iu.test(value) || /[./-] ?0\d{3}(?!\d)/.test(value));
   const strayDay = (text, value) => {
-    const wanted = dayOf(String(text))?.split('-').map(Number);
+    const wanted = isDay(text) && dayOf(String(text))?.split('-').map(Number);
     const got = value.match(/\d+/g)?.map(Number) || [];
     if (!wanted) return false;
     if (maskLeft(value)) return true;
     if (got.length === 2) return ![null, wanted.map(two).join('-')].includes(dayOf(value));
+    if (got.length === 3 && /^\D*\d{1,2}\D+\d{1,2}\D+\d{1,2}\D*$/.test(value)) return !wanted.every(number => got.includes(number % 100));
     if (got.length < 3 || got.length > 6 || !got.some(number => number > 1900 && number < 2200)) return false;
     return !wanted.every(number => got.includes(number));
   };
+  const itemsNow = target => candidates(target).map(item => ({ id: idOf(item), role: item.role, name: clip(clean(item.name || ''), 200), row: T.rowContext(item.element, item.name) || undefined, section: T.sectionOf(item.element, item.name) || undefined, text: clip(clean(item.element.innerText || item.name || ''), 300) }));
   const deepActive = () => {
     let element = document.activeElement;
     for (;;) {
@@ -2679,6 +3261,93 @@
     if (!now || now === element || visible(element) || !now.matches('input,textarea') || now.parentElement !== element.parentElement) return '';
     return idOf({ element: now, role: roleOf(now), name: nameOf(now, roleOf(now)) });
   };
+  const successor = (id, text) => {
+    const record = T.record(id);
+    let own = null;
+    try {
+      own = alive(id);
+    } catch {}
+    const active = deepActive();
+    const kin = controls().filter(item => item.element !== own && item.element.matches('input,textarea') && T.TEXT_INPUT_ROLES.has(item.role) && item.role === record?.role && clean(item.name) === clean(record.name));
+    const was = record?.element?.deref();
+    const face = element => ['id', 'name', 'class', 'placeholder'].map(name => element.getAttribute(name) || '').join('|');
+    const twins = !own && was ? kin.filter(each => face(each.element) === face(was)) : [];
+    const item = kin.find(each => each.element === active) || (!own && kin.length === 1 && record.name ? kin[0] : null) || (twins.length === 1 ? twins[0] : null);
+    if (!item) return null;
+    const squash = value => String(value).replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+    const [value, wanted] = [squash(item.element.value), squash(text)];
+    const state = !item.element.value ? 'empty' : value.includes(wanted) && (wanted || item.element.value.includes(text)) ? 'whole' : wanted.startsWith(value) ? 'part' : 'other';
+    return { id: idOf(item), state, value: T.isMasked(item.element) ? '(hidden)' : clip(clean(item.element.value), 80) };
+  };
+  const rawOf = id => {
+    const field = fieldIn(alive(id));
+    return field?.matches('input,textarea') && !T.isMasked(field) ? field.value : null;
+  };
+  const fillings = new Map();
+  const timesShown = text => low(pageText(true)).split(low(text)).length - 1;
+  const noteFilled = id => {
+    const field = fieldIn(alive(id));
+    if (!field?.matches('input,textarea') || !field.value.trim() || /^(search|date|time|range|color|file)$/.test(field.type) || /^(searchbox|combobox)$/.test(roleOf(field))) return false;
+    fillings.set(id, { field: new WeakRef(field), value: field.value, shown: timesShown(field.value) - (field.tagName === 'TEXTAREA' ? 1 : 0) });
+    return true;
+  };
+  const FORMS = 'form,dialog,[role=dialog],[role=alertdialog]';
+  const afloat = element => {
+    for (let node = element; node && node !== document.body; node = T.composedParent(node)) if (styleOf(node).position === 'fixed') return node;
+    return null;
+  };
+  const emptied = (ids, by) => {
+    const from = by ? alive(by) : deepActive();
+    if (!from || (by && !isEntry(by) && !/^(button|clickable)$/.test(kindOf(from) || roleOf(from)))) return [];
+    return ids.flatMap(id => {
+      const was = fillings.get(id);
+      if (!was || was.field.deref()?.isConnected) return [];
+      try {
+        const field = fieldIn(alive(id));
+        const together = [from.closest(FORMS), field.closest(FORMS), world().modal, afloat(field)].some(box => !!box && box.contains(from) && box.contains(field));
+        return together && !field.value && visible(field) && !field.disabled && !field.readOnly && timesShown(was.value) <= was.shown ? [{ id, value: was.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }] : [];
+      } catch {
+        return [];
+      }
+    });
+  };
+  const SELECTED = '[aria-selected=true],[aria-current]:not([aria-current=false]),.active,.selected,.current,.on,.is-active,.is-selected,.is-current';
+  const holdings = (ids, names = []) => {
+    const own = [];
+    const redrawnAs = (id, name) => {
+      try {
+        return alive(id);
+      } catch (error) {
+        const found = name ? controls().filter(item => /^(SELECT|INPUT|TEXTAREA)$/.test(item.element.tagName) && visible(item.element) && !isSecret(item.element) && (faceOf(idOf(item), true)?.name === name || clip(clean(item.name), 60) === name)) : [];
+        if (found.length !== 1) throw error;
+        return found[0].element;
+      }
+    };
+    const values = Object.fromEntries(ids.map((id, at) => {
+      try {
+        const element = redrawnAs(id, names[at]);
+        const field = fieldIn(element);
+        if (!field?.matches('input,textarea') || /^(checkbox|radio|range)$/.test(field.type)) {
+          const face = visible(element) || tickHolder(element) ? faceOf(idOf(controls().find(item => item.element === element) || { element, role: roleOf(element), name: '' }), true) : null;
+          own.push(tickHolder(element) || element);
+          return [id, face && { value: face.value, name: face.name }];
+        }
+        if (!visible(field) || isSecret(field)) return [id, null];
+        own.push(field);
+        return [id, { value: field.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }];
+      } catch {
+        return [id, null];
+      }
+    }));
+    const words = selector => world().all.filter(element => element.matches(selector) && visible(element)).slice(0, 60).map(element => clip(clean(element.innerText), 60)).join('|');
+    const fields = world().all.filter(element => element.matches('input:not([type=hidden]),select,textarea') && !own.includes(element) && visible(element)).slice(0, 200);
+    return { values, place: location.href, scene: [words(HEADINGS), words(SELECTED)].join('\n'), others: fields.map(field => `${nameOf(field, roleOf(field))}=${field.type === 'password' ? '' : /^(checkbox|radio)$/.test(field.type) ? field.checked : field.value}`) };
+  };
+  const opensRecord = id => {
+    const element = alive(id);
+    const name = clean(T.record(id)?.name || '');
+    return /^(link|tab|option|row|listitem|treeitem|menuitem|gridcell|cell)$/.test(roleOf(element)) || !!T.rowContext(element, name) || (kindOf(element) === 'clickable' && [...(element.parentElement?.children || [])].some(other => other !== element && other.tagName === element.tagName && kindOf(other) === 'clickable'));
+  };
   const crossMenu = (id, [fromX, fromY], [toX, toY]) => {
     const element = alive(id);
     const start = T.hitAt(fromX, fromY)?.closest('[role^=menuitem],[aria-haspopup]');
@@ -2758,6 +3427,13 @@
     const read = name => (element.hasAttribute('aria-value' + name) ? Number(element.getAttribute('aria-value' + name)) : null);
     return { now: read('now'), min: read('min'), max: read('max'), text: element.getAttribute('aria-valuetext') || '' };
   };
+  const edgeOf = (id, word) => {
+    const element = alive(id);
+    const end = /^\s*(max|min)(imum)?\s*$/i.exec(word)?.[1].toLowerCase();
+    const native = element.tagName === 'INPUT' && element.type === 'range';
+    if (!end || (!native && roleOf(element) !== 'slider')) return '';
+    return element.getAttribute(native ? end : 'aria-value' + end) || (native ? { min: '0', max: '100' }[end] : '');
+  };
   const inputKind = id => {
     const element = alive(id);
     if (element.tagName !== 'INPUT' && (roleOf(element) === 'slider' || (roleOf(element) === 'spinbutton' && !element.isContentEditable && !element.querySelector('input')))) return { kind: 'dial' };
@@ -2766,12 +3442,12 @@
   };
 
   globalThis.pageHands = {
-    opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, faceOf, prime, noteFilled, emptied, dialogTrouble, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
-    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
-    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
+    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, hasFocus, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, placeTaken, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
       const words = low(query).split(' ').filter(Boolean);

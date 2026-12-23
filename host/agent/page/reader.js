@@ -44,6 +44,10 @@
     lastPlace: '',
     lastTail: [],
     pending: null,
+    told: '',
+    modal: null,
+    layers: new Map(),
+    pressed: null,
   };
 
   const FORGED_ID = /[[［【⟦〔]\s*((?:f\d+)?e\d+)\s*[\]］】⟧〕]/gi;
@@ -104,7 +108,9 @@
     return node.nodeType === 3 ? clean(node.nodeValue) : gatherText(node, 240);
   };
   const ticks = { since: 0, counts: new Map(), before: new Map() };
-  const observer = new MutationObserver(mutations => {
+  const observer = new MutationObserver(records => {
+    const mutations = records.filter(({ type, target, attributeName, attributeNamespace, oldValue }) => (type === 'attributes' ? target.getAttributeNS(attributeNamespace, attributeName) !== oldValue : type !== 'characterData' || target.data !== oldValue));
+    if (!mutations.length) return;
     store.mutations++;
     const now = performance.now();
     if (now - ticks.since > 1000) {
@@ -135,7 +141,7 @@
   const observe = root => {
     if (store.observedRoots.has(root)) return;
     store.observedRoots.add(root);
-    observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+    observer.observe(root, { subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
   };
   observe(document);
 
@@ -336,6 +342,7 @@
   const words = token => token.replace(/\.(svg|png|gif|jpe?g|webp).*$/i, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_./#:]+/g, ' ').trim().toLowerCase();
   const NOISE_WORD = /^(icon|icons|svg|btn|button|img|image|ico|fa|fas|far|fab|mdi|bi|sprite|symbol|the|link|wrapper|container|inner|outer|root|item|base|size|sm|md|lg|xl|xs|small|medium|large|primary|secondary|default|\d+|[a-z]{1,2}|.*\d{3,}.*)$/;
   const meaningful = token => words(token).split(' ').filter(word => word && !NOISE_WORD.test(word)).slice(0, 4).join(' ');
+  const isGlyph = node => ICON_FONT.test(node.getAttribute('class') || '') && /^[a-z][a-z0-9_]*$/.test(clean(node.textContent));
   const hintOf = element => {
     const probes = [];
     const nodes = [element, ...element.querySelectorAll('svg,use,img,i,span,[class*=icon]')].slice(0, 8);
@@ -347,6 +354,7 @@
     if (direct) return direct;
     for (const node of nodes) {
       const tag = node.tagName;
+      if (isGlyph(node)) return words(clean(node.textContent));
       if (tag === 'use') {
         const token = meaningful((node.getAttribute('href') || node.getAttribute('xlink:href') || '').split('#').pop());
         if (token) return token;
@@ -434,7 +442,7 @@
     return field || paints.size >= 3 || /colou?r|swatch/i.test(element.getAttribute('class') || '') ? `color ${paint}${paint[0] === '#' ? ' ' + wordOf(paint) : ''}` : '';
   };
 
-  const newCache = () => ({ names: new Map(), rows: new Map(), rowLabels: new Map(), arounds: new Map(), heads: new Map(), headings: new Map(), repeats: new Map(), busy: new Set() });
+  const newCache = () => ({ names: new Map(), rows: new Map(), rowLabels: new Map(), arounds: new Map(), heads: new Map(), headings: new Map(), repeats: new Map(), drops: new Map(), folds: new Map(), columns: new Map(), blocks: new Map(), busy: new Set() });
   let cache = newCache();
   const nameOf = (element, role) => {
     let name = cache.names.get(element);
@@ -443,7 +451,13 @@
     const isButtonInput = field && ['submit', 'button', 'reset'].includes(element.type);
     name = textOfIds(element, 'aria-labelledby') || clean(element.getAttribute('aria-label')) || labelText(element);
     if (/^(un|not )?(checked|selected|ticked)$/i.test(name) && TOGGLE_ROLES.has(role)) name = labelText(element) || besideText(element, role) || name;
+    if (name && element.id && !field && (element.getAttribute('aria-labelledby') || '').split(/\s+/).includes(element.id)) {
+      const own = gatherText(element);
+      if (own && name.endsWith(' ' + own)) name = name.slice(0, -own.length - 1);
+    }
     if (!name && isButtonInput) name = clean(element.value) || element.type;
+    if (!name && !field && /^(clickable|button)$/.test(role)) name = dropdownOf(element)?.label || '';
+    if (!name && !field && role === 'combobox') name = captionBefore(element).text;
     if (!name && role === 'textbox' && !field) name = clean(element.getAttribute('aria-placeholder') || element.getAttribute('data-placeholder'));
     else if (!name && !field) name = gatherText(element);
     if (role === 'button' && /^(drop ?down ?)?(button|menu|icon|toggle)?$/i.test(name) && !field) {
@@ -467,18 +481,20 @@
     for (let node = element.parentElement, climbs = 0; node && !label && climbs < 4; node = node.parentElement, climbs++) label = gatherText(node, 60).replace(/\b\d+\b/g, '').trim();
     return `${after ? 'left of' : 'right of'} ${after || before}` + (label && label.length < 50 ? ` (${label})` : '');
   };
+  const LIMITS_OR_UNIT = /^[\d\s.,:/+\-−–—]*(px|r?em|pt|pc|vh|vw|ms|sec|min|kg|g|lbs?|oz|cm|mm|km|m|in|ft|s|x|deg|%|°[CF]?|[$€£¥])?[\d\s.,:/+\-−–—]*$/i;
   const besideText = (element, role) => {
+    const measured = TEXT_INPUT_ROLES.has(role) || role === 'slider';
     const run = (node, side) => {
       const found = [];
       for (let next = node[side]; next; next = next[side]) {
         if (next.nodeType === 3) {
-          if (next.nodeValue.trim()) found.push(clean(next.nodeValue));
+          if (next.nodeValue.trim() && !(measured && LIMITS_OR_UNIT.test(clean(next.nodeValue)))) found.push(clean(next.nodeValue));
           continue;
         }
         if (next.nodeType !== 1 || SKIP_TAGS.has(next.tagName)) continue;
-        if (next.matches(CONTROL_SELECTOR) || next.querySelector(CONTROL_SELECTOR) || toggleKind(next) || [...next.children].some(toggleKind)) break;
+        if (next.matches(CONTROL_SELECTOR) || next.querySelector(CONTROL_SELECTOR) || toggleKind(next) || [...next.children].some(toggleKind) || [next, ...next.children].some(dropdownOf)) break;
         const text = gatherText(next, 120);
-        if (text) found.push(text);
+        if (text && !(measured && LIMITS_OR_UNIT.test(text))) found.push(text);
       }
       return clean((side === 'previousSibling' ? found.reverse() : found).join(' '));
     };
@@ -512,12 +528,107 @@
     if (box.width > 90 || box.height > 48 || box.width < 8 || element.textContent.trim().length > 3) return '';
     return kind;
   };
+  const tickInside = element => {
+    if (element.tagName !== 'LABEL' && !/(checkbox|check|radio|toggle|switch)[-_]?(row|item|label|option|wrapper|field|group)?(\s|$)/i.test(element.getAttribute('class') || '')) return null;
+    if (element.control || element.querySelector(CONTROL_SELECTOR) || element.childElementCount > 6) return null;
+    const drawn = [...element.querySelectorAll('[class]')].slice(0, 12).filter(each => toggleKind(each) && !/\p{L}/u.test(each.textContent));
+    return drawn.length === 1 && gatherText(element, 200).length < 160 ? drawn[0] : null;
+  };
+  const CLASS_OFF = /(^|[\s_-])disabled(\s|$)/i;
+  const drawnOff = element => !!toggleKind(element) && (CLASS_OFF.test(element.getAttribute('class') || '') || CLASS_OFF.test(element.parentElement?.getAttribute('class') || ''));
+  const DOWN = /\s*([▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more|keyboard_arrow_down)\s*/g;
+  const DOWN_CLASS = /(^|[-_\s])(caret|chevron|arrow|indicator)/i;
+  const DROP_CLASS = /(^|[-_\s])(select|dropdown|combo(box)?|picker)($|[-_\s])/i;
+  const NOTHING_CHOSEN = /^((please )?(select|choose|pick)\b.*|[-—–]+)$/i;
+  const CAPTION_CLASS = /(^|[-_\s])(label|caption|field-?name)($|[-_\s])/i;
+  const signsOf = element => [element, ...[...element.querySelectorAll('[class],[data-icon],use')].slice(0, 12)].map(node => ['class', 'data-icon', 'data-action', 'href'].map(name => node.getAttribute(name) || '').join(' ')).join(' ');
+  const captionBefore = element => {
+    for (let node = element, climbs = 0; node?.parentElement && climbs < 4 && !/^(FORM|MAIN|BODY|TR|LI|NAV|UL)$/.test(node.tagName); node = node.parentElement, climbs++) {
+      for (let other = node.previousElementSibling, steps = 0; other && steps < 3; other = other.previousElementSibling, steps++) {
+        if (SKIP_TAGS.has(other.tagName) || !other.checkVisibility({ visibilityProperty: true })) continue;
+        if (other.matches(CONTROL_SELECTOR) || other.querySelector(CONTROL_SELECTOR) || hasClickListener(other)) return { text: '' };
+        const text = gatherText(other, 60);
+        if (text) return text.length > 50 || !/\p{L}/u.test(text) ? { text: '' } : { text, sure: other.matches('label,legend,dt') || CAPTION_CLASS.test(other.getAttribute('class') || '') };
+      }
+    }
+    return { text: '' };
+  };
+  const choicesIn = popup => {
+    const marked = [...popup.querySelectorAll('[role=option],[role=menuitemradio],[data-value],li')].filter(item => !item.querySelector('[role=option],[data-value],li'));
+    if (marked.length) return marked.filter(item => gatherText(item, 80));
+    let holder = popup;
+    while (holder.childElementCount === 1) holder = holder.firstElementChild;
+    const items = [...holder.children].filter(item => gatherText(item, 80));
+    return items.length > 1 && items.every(item => item.tagName === items[0].tagName) ? items : [];
+  };
+  const ownedBy = element => `${element.getAttribute('aria-controls') || ''} ${element.getAttribute('aria-owns') || ''}`.split(/\s+/).map(id => id && element.getRootNode().getElementById?.(id)).filter(Boolean);
+  const popupBy = element => [...ownedBy(element), element.nextElementSibling, ...[...element.children].slice(0, 8)].find(node => node && !SKIP_TAGS.has(node.tagName) && !node.closest('svg') && (node.matches('[role=listbox]') || /absolute|fixed/.test(styleOf(node).position) || (node.parentElement === element && DROP_CLASS.test(element.getAttribute('class') || '') && /menu|options|list|choices/i.test(node.getAttribute('class') || ''))) && choicesIn(node).length > 1) || null;
+  const valueShown = (element, popup) => clean((popup && element.contains(popup) ? [...element.childNodes].filter(node => node !== popup).map(node => (node.nodeType === 3 ? node.nodeValue : node.nodeType === 1 ? gatherText(node) : '')).join(' ') : gatherText(element)).replace(DOWN, ' '));
+  const isMarkedChoice = item => ['aria-selected', 'aria-checked'].some(name => item.getAttribute(name) === 'true') || ON_CLASS.test(item.getAttribute('class') || '');
+  const dropdownOf = element => {
+    let found = cache.drops.get(element);
+    if (found !== undefined) return found;
+    found = null;
+    const kind = element.getAttribute('aria-haspopup') || '';
+    if (!/^(menu|dialog|grid|tree)$/.test(kind) && /^(|button)$/.test(explicitRole(element)) && !element.matches('input,select,textarea,a[href],summary,label,[contenteditable]') && element.textContent.length < 6000) {
+      const popup = popupBy(element);
+      const listed = kind === 'listbox' || !!popup?.matches('[role=listbox]') || !!popup?.querySelector('[role=option]');
+      const styled = () => DROP_CLASS.test(`${element.getAttribute('class') || ''} ${element.parentElement?.getAttribute('class') || ''}`) && (DOWN_CLASS.test(signsOf(element)) || element.textContent.search(DOWN) >= 0);
+      const value = popup || listed || styled() ? valueShown(element, popup) : '';
+      if (value && value.length <= 120) {
+        const caption = captionBefore(element);
+        const items = popup ? choicesIn(popup) : [];
+        const texts = items.map(item => gatherText(item, 80).replace(/^[✓✔☑]\s*|\s*[✓✔☑]$/gu, ''));
+        const held = items.some((item, at) => isMarkedChoice(item) && (texts[at] === value || value.endsWith(': ' + texts[at])));
+        if (listed || caption.sure || held || (popup && NOTHING_CHOSEN.test(value))) found = { label: caption.text, value, open: !!popup?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), choices: [...new Set(texts)].filter(text => text !== value), empty: NOTHING_CHOSEN.test(value) && !items.some(isMarkedChoice) };
+      }
+    }
+    cache.drops.set(element, found);
+    return found;
+  };
+  const FOLDING = /expand|collaps|accordion|disclosure|fold(er)?[-_]?(arrow|icon|toggle)/i;
+  const TURNED = /(chevron|caret|arrow)[-_]?(down|up)|rotat|(chevron|caret|arrow)\S* (is-)?open/i;
+  const foldOf = element => {
+    let found = cache.folds.get(element);
+    if (found !== undefined) return found;
+    found = null;
+    const declared = element.getAttribute('aria-expanded');
+    if (!element.matches('input,select,textarea,a[href],label,summary') && !/^(tab|option|combobox|treeitem|row)$/.test(explicitRole(element)) && !element.closest('table') && (declared !== null || !dropdownOf(element))) {
+      let head = element;
+      for (let climbs = 0; climbs < 2 && !head.nextElementSibling && head.parentElement?.childElementCount === 1; climbs++) head = head.parentElement;
+      const [owned] = declared === null ? [] : ownedBy(element);
+      const panel = owned || head.nextElementSibling;
+      const stands = panel && !SKIP_TAGS.has(panel.tagName) && !panel.contains(element) && !panel.matches(CONTROL_SELECTOR) && /static|relative/.test(styleOf(panel).position) && (owned || (!panel.nextElementSibling && !hasClickListener(panel) && styleOf(panel).cursor !== 'pointer'));
+      if (stands && declared !== null) found = { panel, open: declared === 'true', declared: true };
+      else if (stands && gatherText(element, 60)) {
+        const signs = signsOf(element);
+        const shown = panel.checkVisibility() && panel.offsetHeight > 2;
+        const drawn = FOLDING.test(signs) || TURNED.test(signs) || /[▾▼▴▲⌄]|expand_(more|less)/.test(element.textContent);
+        if (shown ? drawn : (drawn || DOWN_CLASS.test(signs) || /[▸▶►▹]/.test(element.textContent)) && (panel.textContent.trim() || panel.querySelector(CONTROL_SELECTOR))) found = { panel, open: shown };
+      }
+    }
+    cache.folds.set(element, found);
+    return found;
+  };
+  const KEPT_CLASS = /(?:^|[\s])(?:is-|\S+--)?(liked|starred|favou?rited|bookmarked|pinned|saved|upvoted|downvoted|flagged)(?=\s|$)/i;
+  const FULL_ICON = /(^|\s)(fas|fa-solid)(\s|$)|[-_](fill|filled|solid)(\s|$)/i;
+  const keptAs = element => {
+    const word = KEPT_CLASS.exec(element.getAttribute('class') || '')?.[1];
+    if (!word || element.hasAttribute('aria-pressed') || element.hasAttribute('aria-checked')) return '';
+    const full = [...element.querySelectorAll('svg,path,i,span')].slice(0, 8).some(node => {
+      if (FULL_ICON.test(node.getAttribute('class') || '')) return true;
+      return node.closest('svg') && hexOf(styleOf(node).fill) && (node.hasAttribute('fill') || node.tagName === 'path') && !(node.tagName !== 'path' && node.getAttribute('fill') === null);
+    });
+    return full || /[★♥❤]/.test(element.textContent) ? word.toLowerCase() : '';
+  };
   const isOn = element => {
     if ('checked' in element && /^(checkbox|radio)$/.test(element.type)) return element.checked;
     const declared = element.getAttribute('aria-checked') ?? element.getAttribute('aria-pressed');
     if (declared !== null) return declared === 'true';
     const inner = element.querySelector('input[type=checkbox],input[type=radio]');
     if (inner) return inner.checked;
+    const tick = !toggleKind(element) && tickInside(element);
+    if (tick) return isOn(tick);
     return ON_CLASS.test(element.getAttribute('class') || '') || (toggleKind(element) === 'checkbox' && /[✓✔☑]/.test(element.textContent));
   };
 
@@ -551,10 +662,47 @@
     }
     return clean(out);
   };
+  const titleIn = row => {
+    const lead = [...row.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading],th[scope=row],[role=rowheader]')].find(each => row.contains(each.closest(POPUP)) === false || each.closest(POPUP) === row);
+    const late = lead && [...row.querySelectorAll('[role=switch],select,textarea,[class*=toggle],[class*=switch]')].slice(0, 20).some(each => (each.matches('select,textarea,[role=switch]') || toggleKind(each)) && each.compareDocumentPosition(lead) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return late ? null : lead;
+  };
+  const blocksOf = row => {
+    let blocks = cache.blocks.get(row);
+    if (blocks) return blocks;
+    blocks = [];
+    const visit = node => {
+      if (blocks.length > 11) return;
+      const parts = [...childrenOf(node)].filter(child => child.nodeType === 3 || (child.nodeType === 1 && !SKIP_TAGS.has(child.tagName) && !(child.matches(CONTROL_SELECTOR) && !child.matches('a[href]')) && child.checkVisibility({ visibilityProperty: true })));
+      if (!parts.some(child => child.nodeType === 3 && child.nodeValue.trim())) return parts.forEach(child => child.nodeType === 1 && visit(child));
+      const text = clean(parts.map(child => (child.nodeType === 3 ? child.nodeValue : gatherText(child, 80))).join(' '));
+      if (text) blocks.push(clip(text, LIMITS.rowLabel));
+    };
+    visit(row);
+    cache.blocks.set(row, blocks);
+    return blocks;
+  };
+  const shortLabel = row => {
+    const title = titleIn(row);
+    const named = title && gatherText(title, LIMITS.rowLabel);
+    if (named) return clip(named, LIMITS.rowLabel);
+    const own = blocksOf(row);
+    let columns = cache.columns.get(row.parentElement);
+    if (!columns) {
+      const rows = [...row.parentElement.children].filter(each => each.tagName === row.tagName && each.classList[0] === row.classList[0]).slice(0, 60).map(blocksOf);
+      columns = Array.from({ length: 12 }, (_, at) => {
+        const texts = rows.map(each => each[at]).filter(Boolean);
+        return { share: new Set(texts).size / (texts.length || 1), texts };
+      });
+      cache.columns.set(row.parentElement, columns);
+    }
+    const telling = own.map((text, at) => ({ text, share: columns[at].share, only: columns[at].texts.filter(each => each === text).length < 2 })).filter(each => each.only && (each.text.match(/[\p{L}\p{N}]/gu) || []).length > 2);
+    return (telling.find(each => each.share > 0.8) || telling.sort((one, other) => other.share - one.share)[0])?.text || rowLabel(row);
+  };
   const rowLabel = row => {
     let label = cache.rowLabels.get(row);
     if (label === undefined) {
-      const lead = [...row.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading],th[scope=row],[role=rowheader]')].find(each => row.contains(each.closest(POPUP)) === false || each.closest(POPUP) === row);
+      const lead = titleIn(row);
       label = lead ? gatherText(lead, LIMITS.rowLabel) : '';
       if (!label) for (const link of [...row.querySelectorAll('a[href]')].slice(0, 6))
         if (/\S+\s+\S+/.test((label = gatherText(link, LIMITS.rowLabel)))) break;
@@ -588,6 +736,10 @@
     }
     return null;
   };
+  const stillIn = (element, row) => {
+    for (let node = element, climbs = 0; node && climbs < 9 && !/^(BODY|MAIN|NAV|HTML)$/.test(node.tagName); node = composedParent(node), climbs++) if (isRepeated(node) && rowLabel(node) === row) return true;
+    return false;
+  };
   const rowContext = (element, ownName) => {
     if (element.type === 'radio' || element.type === 'checkbox' || explicitRole(element) === 'radio') {
       const label = groupLabel(element);
@@ -602,7 +754,8 @@
     if (head === undefined) {
       head = { text: '', element: null };
       const lead = parent.querySelector(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > header') || [...parent.children].find(child => !SKIP_TAGS.has(child.tagName) && child.textContent.trim());
-      if (lead && !lead.matches('input,select,textarea') && !lead.querySelector('input,select,textarea') && !toggleKind(lead) && ![...lead.querySelectorAll('[class]')].slice(0, 12).some(toggleKind)) {
+      const pressed = lead && !/^(H[1-6]|LEGEND)$/.test(lead.tagName) && !foldOf(lead) && (lead.matches(CONTROL_SELECTOR) || hasClickListener(lead) || (!!lead.querySelector(CONTROL_SELECTOR) && gatherText(lead, 200).length - [...lead.querySelectorAll(CONTROL_SELECTOR)].reduce((sum, each) => sum + gatherText(each, 200).length + 1, 0) < 2));
+      if (lead && !pressed && !lead.matches('input,select,textarea') && !lead.querySelector('input,select,textarea') && !toggleKind(lead) && ![...lead.querySelectorAll('[class]')].slice(0, 12).some(toggleKind)) {
         const text = gatherText(lead, 70);
         if (text.length > 1 && text.length <= 60) head = { text: text.replace(/[\s(]*\d+\)?$/, ''), element: lead };
       }
@@ -617,7 +770,7 @@
       if (!headings) cache.headings.set(node, (headings = [...node.children].filter(child => /^H[1-6]$/.test(child.tagName))));
       const nearest = headings.length > 1 && headings.filter(child => child.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
       const { text, element: lead } = nearest ? { text: gatherText(nearest, 60).replace(/[\s(]*\d+\)?$/, ''), element: nearest } : headOf(node);
-      if (text && !lead.contains(element) && text !== name && text !== clip(name, 60)) return text;
+      if (text && lead.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING && !lead.contains(element) && text !== name && text !== clip(name, 60)) return text;
     }
     return '';
   };
@@ -651,23 +804,33 @@
     const names = [...new Set(hidden.map(each => clip(nameOf(each, roleOf(each)), 24)).filter(Boolean))].slice(0, 14);
     return names.length ? ` (its buttons show while in use, name them directly: ${names.join(', ')})` : ' (hover it to show its buttons)';
   };
+  const WRITTEN = { time: 'time, HH:MM', month: 'month, YYYY-MM', week: 'week, YYYY-Www', 'datetime-local': 'date and time, YYYY-MM-DDTHH:MM' };
+  const choiceText = (value, empty) => (empty ? ' hint ' : ' = ') + quote(value, LIMITS.value);
   const stateOf = (element, role, name) => {
     let out = '';
     const tag = element.tagName;
+    const drop = /^(clickable|button)$/.test(role) ? dropdownOf(element) : null;
+    if (drop) {
+      if (drop.value !== name || !drop.label) out += choiceText(drop.value, drop.empty);
+      if (!drop.open && drop.choices.length) out += (drop.empty ? ' options: ' : ' other options: ') + drop.choices.slice(0, LIMITS.options).map(text => clip(text, 40).replace(/\|/g, '/')).join(' | ') + (drop.choices.length > LIMITS.options ? ` | +${drop.choices.length - LIMITS.options} more` : '');
+    }
     if (role === 'select' && tag === 'SELECT') {
       const chosen = [...element.selectedOptions].map(option => clean(option.text)).join(', ');
       out += ' = ' + quote(chosen, LIMITS.value);
       const options = [...element.options].filter(option => !option.selected);
       const listed = options.slice(0, LIMITS.options).map(option => clip(clean(option.text), 40).replace(/\|/g, '/') + (option.disabled || option.parentElement.disabled ? ' (disabled)' : ''));
-      if (listed.length) out += ' options: ' + listed.join(' | ') + (options.length > listed.length ? ` | +${options.length - listed.length} more` : '');
+      if (listed.length) out += (element.value ? ' other options: ' : ' options: ') + listed.join(' | ') + (options.length > listed.length ? ` | +${options.length - listed.length} more` : '');
     } else if (TEXT_INPUT_ROLES.has(role) || role === 'slider') {
       const value = 'value' in element && tag !== 'BUTTON' ? String(element.value) : element.isContentEditable ? element.innerText : (role === 'combobox' && element.querySelector('input:not([type=hidden])')?.value) || element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow') || '';
       const long = tag === 'TEXTAREA' || element.isContentEditable;
+      const chosen = !value.trim() && role === 'combobox' && tag !== 'INPUT' ? valueShown(element, popupBy(element)) : '';
+      if (chosen && chosen !== name && chosen.length <= 120) out += choiceText(chosen, element.hasAttribute('data-placeholder') || NOTHING_CHOSEN.test(chosen));
       if (value.trim()) out += isMasked(element) ? ` = (hidden, ${value.length} characters)` : ' = ' + quote(value, long ? LIMITS.longValue : LIMITS.value);
       const low = element.getAttribute('min') ?? element.getAttribute('aria-valuemin');
       const high = element.getAttribute('max') ?? element.getAttribute('aria-valuemax');
       if (low !== null && high !== null && low !== '' && high !== '') out += ` (${clean(low)} to ${clean(high)})`;
-      if (tag === 'INPUT' && ['email', 'tel', 'url', 'password', 'time', 'month', 'week', 'datetime-local'].includes(element.type) && !name.toLowerCase().includes(element.type)) out += ` (${element.type})`;
+      if (tag === 'INPUT' && ['email', 'tel', 'url', 'password'].includes(element.type) && !name.toLowerCase().includes(element.type)) out += ` (${element.type})`;
+      if (tag === 'INPUT' && Object.hasOwn(WRITTEN, element.type)) out += ` (${value ? element.type : WRITTEN[element.type]})`;
       if (name && element.placeholder && tag !== 'BUTTON' && !value && clean(element.placeholder) !== name) out += ' hint ' + quote(element.placeholder, 50);
     } else if (role === 'file' && element.files?.length) out += ' = ' + quote([...element.files].map(file => file.name).join(', '), LIMITS.value);
     else if (role === 'video' || role === 'audio') {
@@ -678,7 +841,7 @@
       if (element.indeterminate || element.getAttribute('aria-checked') === 'mixed') out += ' partly checked';
       else if (role === 'switch') out += isOn(element) ? ' on' : ' off';
       else if (role !== 'option' && isOn(element)) out += ' checked';
-    } else if ((role === 'clickable' || role === 'button' || role === 'link') && !element.hasAttribute('aria-selected') && !element.hasAttribute('aria-current') && PICKED_CLASS.test(element.getAttribute('class') || '')) out += ' active';
+    } else if (!drop && (role === 'clickable' || role === 'button' || role === 'link') && !element.hasAttribute('aria-selected') && !element.hasAttribute('aria-current') && PICKED_CLASS.test(element.getAttribute('class') || '')) out += ' active';
     const order = element.closest('[aria-sort]')?.getAttribute('aria-sort');
     if (order && order !== 'none' && (role === 'clickable' || role === 'button' || role === 'columnheader' || role === 'cell') && !/filter|menu|resize/i.test(name || '')) out += ` sorted ${order}`;
     if (isTrue(element, 'aria-pressed')) out += ' pressed';
@@ -687,8 +850,11 @@
     if (current && current !== 'false') out += ' current';
     if (tag === 'SUMMARY') out += element.parentElement.open ? ' expanded' : ' collapsed';
     else if (element.hasAttribute('aria-expanded')) out += isTrue(element, 'aria-expanded') ? ' expanded' : ' collapsed';
+    else if (drop) out += drop.open ? ' expanded' : '';
+    else if (/^(clickable|button)$/.test(role) && foldOf(element)) out += foldOf(element).open ? ' expanded' : ' collapsed';
     else if (element.hasAttribute('aria-haspopup') && element.getAttribute('aria-haspopup') !== 'false') out += ' opens ' + (clean(element.getAttribute('aria-haspopup')).replace('true', 'menu').slice(0, 10) || 'menu');
-    if (element.matches(':disabled') || element.closest('[aria-disabled=true]')) out += ' disabled';
+    if (/^(button|clickable|link)$/.test(role) && keptAs(element)) out += ` marked "${keptAs(element)}"`;
+    if (element.matches(':disabled') || element.closest('[aria-disabled=true]') || drawnOff(element)) out += ' disabled';
     if ((element.readOnly || element.getAttribute('aria-readonly') === 'true') && TEXT_INPUT_ROLES.has(role)) out += ' readonly';
     if ((element.required || isTrue(element, 'aria-required')) && !element.value) out += ' required';
     if (element.draggable && tag !== 'A' && tag !== 'IMG') out += ' draggable';
@@ -899,6 +1065,7 @@
     const visited = new WeakSet();
     const pruned = [];
     const emitted = new Set();
+    const inset = new Set();
     const handlers = collectHandlerAncestors();
 
     const countHidden = (element, box) => {
@@ -938,6 +1105,7 @@
       if (state.pointer && element.matches(LOOSE_LINK) && looksLinked(element) && !smallerTargetsInside(element, box)) return { role: element.tagName === 'A' ? 'link' : 'clickable', loose: true };
       if (inCode(element) && !(element.tabIndex >= 0 && gatherText(element, 20))) return null;
       const pointer = style.cursor === 'pointer' && !state.pointer;
+      if (drawnOff(element)) return { role: toggleKind(element) };
       if (isSplitter(element)) return { role: 'resize handle' };
       if (MAP_BOX.test(element.getAttribute('class') || '')) return { role: 'map', container: true };
       if (isBoard(element)) return { role: 'drawing', container: true };
@@ -962,6 +1130,8 @@
       }
       const toggle = toggleKind(element);
       if (toggle) return { role: toggle };
+      const tick = tickInside(element);
+      if (tick) return { role: toggleKind(tick) };
       if (listener && !stateful && !grab) {
         const items = itemsOf(element);
         if (items.length) return { items };
@@ -974,11 +1144,12 @@
       return { role: 'clickable', weak: !pointer };
     };
 
+    const isCard = element => !/^TR$/.test(element.tagName) && roleOf(element) !== 'row' && !element.querySelector('table,ul,ol,textarea,select,input:not([type=checkbox],[type=radio],[type=hidden])') && gatherText(element, 400).length < 300 && element.querySelectorAll(CONTROL_SELECTOR).length < 9;
     const emitEntry = (element, role, box, visible, state, extra = {}) => {
       const entry = { element, role, box, visible, offset: state.offset, ghost: state.ghost, ...extra };
       entries.push(entry);
       emitted.add(element);
-      lines.add({ entry }, visible, state.depth, state.block, state.row);
+      lines.add({ entry }, visible, state.depth, state.card || state.block, state.row);
       return entry;
     };
 
@@ -1031,10 +1202,13 @@
       const text = clean(raw);
       if (!text || (text.length === 1 && /[|·•,\-–—/:]/.test(text) && !node.parentElement?.closest(CODE_BOX))) return;
       const holder = node.parentElement;
+      if (holder?.parentElement && isGlyph(holder) && gatherText(holder.parentElement, 20)) return;
       const tip = holder?.childNodes.length === 1 && tipOf(holder, text);
       const part = { text: tip ? `${text} (${tip})` : text, before: /^\s/.test(raw), after: /\s$/.test(raw), node, visible };
       texts.push(part);
-      lines.add(part, visible, state.depth, state.block, state.row);
+      if (state.card && lines.line?.block === state.card && lines.line.within !== state.block) part.apart = true;
+      lines.add(part, visible, state.depth, state.card || state.block, state.row);
+      if (state.card) lines.line.within = state.block;
     };
 
     const walk = (node, state) => {
@@ -1081,6 +1255,7 @@
       const role = roleOf(element);
       if (state.inside && holdsOwnItems(element, state.inside.role)) state = { ...state, inside: null, pointer: false };
       const next = { ...state, opacity, ghost: opacity < 0.05, unseen: !shown, clip: baseClip };
+      if (inset.has(element) || (element.parentElement?.tagName === 'DETAILS' && tag !== 'SUMMARY')) next.depth++;
       if (box && (style.overflowX !== 'visible' || style.overflowY !== 'visible') && tag !== 'BODY' && tag !== 'HTML') {
         const sideways = style.overflowX !== 'visible';
         const upright = style.overflowY !== 'visible';
@@ -1124,7 +1299,7 @@
 
       if (state.row && (tag === 'TD' || tag === 'TH' || /^(cell|gridcell|columnheader|rowheader)$/.test(role))) {
         const line = lines.line;
-        if (line?.row === state.row && line.parts.length && !line.parts.at(-1).bar) line.parts.push({ text: '|', bar: true, before: true, after: true });
+        if (line?.row === state.row && line.parts.length && !line.parts.at(-1).bar && !(line.parts.length === 1 && line.parts[0].entry?.element === state.row)) line.parts.push({ text: '|', bar: true, before: true, after: true });
       }
 
       let found = null;
@@ -1148,7 +1323,14 @@
           if (found) {
             const name = found.container ? '' : found.role === 'canvas' ? clean(element.getAttribute('aria-label')) : nameOf(element, found.role);
             const lengthy = found.role === 'clickable' && gatherLong(element);
+            const card = found.container && found.role === 'clickable' && !state.row && !next.inside && isCard(element);
+            if (card) {
+              lines.break();
+              next.card = element;
+            }
             const entry = emitEntry(element, found.role, reach, reachVisible, next, { name, weak: found.weak, container: found.container || lengthy });
+            const fold = /^(clickable|button)$/.test(found.role) && foldOf(element);
+            if (fold?.open) inset.add(fold.panel);
             if (entry.container) entry.name = '';
             else next.inside = entry;
             next.pointer = true;
@@ -1181,7 +1363,7 @@
       }
 
       let structure = null;
-      if (role === 'heading' && inView && shown && !next.inside && !state.row) {
+      if (role === 'heading' && inView && shown && !next.inside && !state.row && !next.card) {
         const level = Number(element.getAttribute('aria-level')) || Number(tag[1]) || 2;
         lines.break();
         lines.add({ text: '#'.repeat(Math.min(6, level)), marker: true, after: true }, visible, next.depth, element, null);
@@ -1219,7 +1401,9 @@
       }
       const isRow = tag === 'TR' || role === 'row';
       if (isRow && box && inView && heightOf(box) < 160 && !element.querySelector('table')) {
-        lines.break();
+        const own = lines.line?.parts.length === 1 && lines.line.parts[0].entry;
+        if (own?.element === element && own.container) lines.line.row = element;
+        else lines.break();
         next.row = element;
         next.block = element;
       }
@@ -1233,7 +1417,7 @@
 
     const gatherLong = element => element.textContent.length > LIMITS.name && gatherText(element, LIMITS.name + 40).length > LIMITS.name + 20;
 
-    const modal = openModal(viewport);
+    const modal = options.behind ? null : openModal(viewport);
     const root = modal || document.body || document.documentElement;
     const start = { depth: 0, clip: view, clipAbsolute: view, clipFixed: view, opacity: 1, ghost: false, pointer: false, inside: null, silent: false, block: root, row: null, offset: { x: 0, y: 0 } };
     walk(root, start);
@@ -1294,7 +1478,8 @@
     for (let node = element; node && node.nodeType === 1; node = composedParent(node)) if (/absolute|fixed/.test(styleOf(node).position)) return false;
     return true;
   };
-  const openModal = viewport => {
+  const openModal = viewport => (store.modal = coveringModal(viewport));
+  const coveringModal = viewport => {
     const candidates = [...document.querySelectorAll('dialog[open],[aria-modal=true]')].filter(element => element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && areaOf(intersect(reachBox(element), viewport)) > 400);
     for (const element of candidates.reverse()) {
       if (element.matches(':modal')) return element;
@@ -1472,6 +1657,23 @@
     }
     return false;
   };
+  const noteClipped = kept => {
+    let field = document.activeElement;
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (!field?.matches('input:not([type=password]),textarea') || !field.value) return;
+    let around = field;
+    for (let climbs = 0; climbs < 5 && composedParent(around) && !/^(BODY|MAIN)$/.test(composedParent(around).tagName); climbs++) around = composedParent(around);
+    const shown = new Set(kept.map(entry => entry.element));
+    for (const entry of kept) {
+      const { element } = entry;
+      if (entry.plain || entry.note || element === field || !/^(clickable|option|button|menuitem|listitem|link)$/.test(entry.role) || !composedContains(around, element) || !(field.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const rest = [];
+      for (let next = element.nextElementSibling; next && next.tagName === element.tagName && next.classList[0] === element.classList[0]; next = next.nextElementSibling) rest.push(next);
+      if (!rest.length || rest.some(each => shown.has(each)) || boxOf(rest[0]).bottom > innerHeight || !rest[0].checkVisibility()) continue;
+      const names = rest.map(each => gatherText(each, 60)).filter(Boolean);
+      if (names.length) entry.note = `scroll for: ${names.slice(0, 8).map(name => quote(name, 60)).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`;
+    }
+  };
   const settleReach = result => {
     const kept = [];
     const covered = [];
@@ -1500,7 +1702,7 @@
       if (blocker && composedContains(blocker, entry.element)) {
         const inert = !handsDown(entry.element, blocker) && styleOf(entry.element).pointerEvents === 'none' || !!entry.element.closest('[inert]');
         entry.point = middleOf(entry.visible);
-        if (inert) entry.note = 'ignores clicks';
+        if (inert && !drawnOff(entry.element)) entry.note = 'ignores clicks';
         else if (isEmpty(boxOf(entry.element))) entry.dropped = true;
         if (!entry.dropped) kept.push(entry);
         continue;
@@ -1517,6 +1719,7 @@
       const parent = node.parentElement || node.getRootNode().host;
       if (hit && parent && !composedContains(parent, hit) && !composedContains(hit, parent) && isOpaque(hit, parent)) part.dropped = true;
     }
+    noteClipped(kept);
     const groups = new Map();
     for (const entry of covered) {
       let top = entry.blocker;
@@ -1541,7 +1744,7 @@
     const wrappers = kept.filter(entry => entry.role === 'clickable' && !entry.dropped && (entry.container || !entry.name));
     for (const wrapper of wrappers) {
       const inner = kept.filter(entry => entry !== wrapper && !entry.dropped && composedContains(wrapper.element, entry.element));
-      if (inner.length === 1 && (inner[0].role === 'radio' || gatherText(wrapper.element, 400).replace(inner[0].name || '', '').length <= (inner[0].name || '').length + 3)) wrapper.dropped = true;
+      if (inner.length === 1 && (inner[0].role === 'radio' || (gatherText(wrapper.element, 400).replace(gatherText(inner[0].element, 400), '').replace(inner[0].name || '', '').match(/[\p{L}\p{N}]/gu) || []).length < 3)) wrapper.dropped = true;
     }
     kept.sort((a, b) => order.get(a) - order.get(b));
     return { kept: kept.filter(entry => !entry.dropped), notes };
@@ -1554,8 +1757,13 @@
     }
     return '';
   };
-  const signatureOf = record => [record.role, record.name, record.href, record.row, record.section].join('\u0001');
-  const looseSignature = record => (record.attribute ? ['~', record.role, record.attribute, record.row].join('\u0001') : '');
+  const signatureOf = record => [record.role, record.name, record.href, record.row, record.section, record.inside].join('\u0001');
+  const looseSignature = record => (record.attribute ? ['~', record.role, record.attribute, record.row, record.inside].join('\u0001') : '');
+  const DIALOG = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
+  const isInside = element => {
+    for (let node = element; node; node = composedParent(node)) if (node === store.modal || node.matches?.(DIALOG)) return true;
+    return false;
+  };
   const index = record => {
     for (const signature of [signatureOf(record), looseSignature(record)]) {
       if (!signature) continue;
@@ -1595,10 +1803,16 @@
     const row = rowHolder(element, name);
     return row ? [row.previousElementSibling, row.nextElementSibling].map(each => (each ? rowLabel(each) : '')).join('\n') : '';
   };
+  const leadOf = (element, name) => {
+    const row = rowHolder(element, name);
+    const lead = row && headOf(row).element;
+    const holdsList = () => [...row.querySelectorAll('*')].some(node => node.childElementCount > 1 && !node.contains(element) && [...node.children].every(child => child.tagName === node.firstElementChild.tagName && child.className === node.firstElementChild.className && child.textContent.trim()));
+    return lead && holdsList() ? gatherText(lead, 200) : '';
+  };
   const isEdited = (known, row, element, name) => {
     const words = text => new Set(text.toLowerCase().split(/\s+/));
     const [before, now] = [words(known.row), words(row)];
-    return !!known.flanks?.trim() && known.row.split(/\s+/)[0] === row.split(/\s+/)[0] && flanksOf(element, name) === known.flanks && [...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size);
+    return !!known.flanks?.trim() && known.row.split(/\s+/)[0] === row.split(/\s+/)[0] && flanksOf(element, name) === known.flanks && ([...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size) || (!!known.lead && leadOf(element, name) === known.lead));
   };
   const isItself = (known, name, href) => (known.name === name || grown(known.name, name) || grown(name, known.name)) && known.href === href && ((href.length > 1 && !/^(#|javascript:)/.test(href)) || (/\d/.test(name) && name.length >= 6));
   const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'select', 'date', 'spinbutton', 'slider', 'color', 'file']);
@@ -1622,6 +1836,7 @@
     if (record.role === 'heading') return clean(element.innerText).slice(0, 60) === clean(record.name).slice(0, 60) ? element : null;
     return record.role === 'scroll' || roleOf(element) === record.role || (record.role === 'clickable' && !roleOf(element)) ? element : null;
   };
+  const sameSpot = (element, record) => !!record.place && spotOf(element)?.steps === record.place;
   const lostTwin = (role, name, row, since) => {
     const found = [...store.records.values()].filter(other => other.role === role && other.name === name && other.row === row && other.seen >= since && isOrphan(other));
     return found.length === 1 ? found[0] : null;
@@ -1663,9 +1878,14 @@
     if (lostTwin(record.role, name, rowContext(element, name), record.seen)) return true;
     return [...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && nameOf(other, record.role) === record.name && rowContext(other, record.name) === record.row && (!store.byElement.has(other) || store.byElement.get(other).name !== record.name));
   };
-  const readAgain = () => {
+  const readAgain = lost => {
     store.reads++;
-    assignIds(settleReach(scan({})).kept);
+    const result = scan({});
+    assignIds(settleReach(result).kept);
+    if (!result.modal || !lost || !isOrphan(lost)) return;
+    const whole = scan({ behind: true });
+    settleReach(whole);
+    assignIds(whole.entries.filter(entry => !entry.dropped || entry.blocker));
   };
   const assignIds = (entries, partial) => {
     const fresh = [];
@@ -1686,11 +1906,11 @@
       const row = entry.role === 'draggable' ? '' : rowContext(element, name);
       entry.row = row;
       entry.section = row || entry.plain ? '' : sectionOf(element, name);
-      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null };
+      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', lead: row ? leadOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, place: /\d[)\]]?$/.test(name) ? spotOf(element)?.steps : null, inside: isInside(element) };
       const known = store.byElement.get(element);
       if (known) {
         const onlyOne = FIELD_ROLES.has(entry.role) && !partial && !!name && known.name === name && same.get(entry.role + name) === 1;
-        const recycled = !onlyOne && !isItself(known, name, href) && !entry.plain && known.role !== 'scroll' && known.row && row && known.row !== row && (known.href !== href || known.name === name || known.name !== name && known.attribute !== facts.attribute) && repeats(element) && !isEdited(known, row, element, name);
+        const recycled = !onlyOne && !isItself(known, name, href) && !entry.plain && known.role !== 'scroll' && known.row && row && known.row !== row && (known.href !== href || known.name === name || known.name !== name && known.attribute !== facts.attribute) && repeats(element) && !stillIn(element, known.row) && !isEdited(known, row, element, name);
         if (!recycled) {
           unindex(known);
           Object.assign(known, facts);
@@ -1721,7 +1941,7 @@
         for (const record of store.records.values()) if (record.spot && isOrphan(record)) lost.set(record.role + record.spot.steps + record.spot.kind, record);
       }
       const record = lost.get(facts.role + facts.spot.steps + facts.spot.kind);
-      return record && isOrphan(record) && (facts.role === 'scroll' ? record.name === facts.name : record.around === facts.around) ? record : null;
+      return record && isOrphan(record) && record.inside === facts.inside && (facts.role === 'scroll' ? record.name === facts.name : record.around === facts.around) ? record : null;
     };
     for (const entry of fresh) {
       const exact = signatureOf(entry.facts);
@@ -1766,16 +1986,17 @@
     if (role === 'cell') return `[${record.id}] ` + (entry.name.replace(/"/g, "'") + stateOf(element, role, entry.name)).trim() + (entry.note ? ` (${entry.note})` : '');
     if (entry.container && role === 'draggable') return `[${record.id}] draggable ` + quote(rowLabel(element), 60) + (entry.note ? ` (${entry.note})` : '');
     if (entry.container) return `[${record.id}] ${role}` + (role === 'drawing' ? ` ${Math.round(widthOf(entry.box))}x${Math.round(heightOf(entry.box))}` : '') + stateOf(element, role, '') + (entry.note ? ` (${entry.note})` : '');
-    let out = `[${record.id}] ${role}`;
+    const drop = /^(clickable|button)$/.test(role) && dropdownOf(element);
+    let out = `[${record.id}] ${drop ? 'dropdown' : role}`;
     const name = entry.name;
     if (role === 'canvas') out += ` ${Math.round(widthOf(entry.box))}x${Math.round(heightOf(entry.box))}`;
-    if (name) out += ' ' + quote(name);
+    if (name) out += drop && drop.value === name && !drop.label ? '' : ' ' + quote(name);
     else {
       const hint = hintOf(element);
       out += hint ? ` (no name, maybe ${quote(hint, 50)})` : ' (no name)';
     }
     const labelled = element.getAttribute('aria-label') || element.getAttribute('aria-labelledby');
-    if (labelled && name && !element.matches('input,select,textarea') && role !== 'textbox') {
+    if (labelled && name && !drop && role !== 'combobox' && !element.matches('input,select,textarea') && role !== 'textbox') {
       const text = gatherText(element);
       const plain = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       const known = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -1783,6 +2004,10 @@
     }
     const tip = name && (name.length <= 4 || /…$|\.\.\.$/.test(name)) && !/^(textbox|select|combobox)$/.test(role) && tipOf(element, name);
     if (tip) out += ` (${tip})`;
+    else if (name && /^(button|clickable|link)$/.test(role) && !/[\p{L}\p{N}]/u.test(name) && !PLAIN_SIGN.test(name) && !labelled) {
+      const hint = hintOf(element);
+      if (hint) out += ` (maybe ${quote(hint, 50)})`;
+    }
     out += stateOf(element, role, name);
     if (context) out += ' in ' + quote(context, LIMITS.rowLabel);
     if (entry.blocker !== undefined) out += ` (covered by ${describeBlocker(entry.blocker)})`;
@@ -1790,6 +2015,7 @@
     return out;
   };
 
+  const PLAIN_SIGN = /^[\s×✕✖⨯+−\-–…⋯⋮.‹›«»<>←→↑↓▾▼▴▲▸▶◀⌄⌃✓✔?!#@$€£%&*/\\|=~]+$/;
   const tipOf = (element, shown) => {
     const tip = clean(element.getAttribute('title') || '');
     const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -1839,16 +2065,90 @@
     }
     return out;
   };
+  const leftsOf = element => {
+    let first = null;
+    let text = null;
+    const visit = node => {
+      for (const child of childrenOf(node)) {
+        if (text !== null) return;
+        if (child.nodeType === 3) {
+          const box = child.nodeValue.trim() && textBox(child);
+          if (!box || isEmpty(box)) continue;
+          text = box.left;
+          first ??= box.left;
+        } else if (child.nodeType === 1 && !SKIP_TAGS.has(child.tagName)) {
+          const box = boxOf(child);
+          if (isEmpty(box) || !child.checkVisibility({ visibilityProperty: true })) continue;
+          if (!child.firstElementChild && !child.textContent.trim()) first ??= box.left;
+          else if (child.tagName.toUpperCase() === 'SVG') first ??= box.left;
+          else visit(child);
+        }
+      }
+    };
+    visit(element);
+    return text === null ? null : { first, text };
+  };
+  const setIn = lines => {
+    const levels = new Map();
+    const lead = line => line.parts.find(part => !part.dropped && !part.entry?.dropped)?.entry;
+    for (let start = 0; start < lines.length;) {
+      const role = lead(lines[start])?.role;
+      let end = start + 1;
+      if (!/^(link|clickable|button|treeitem)$/.test(role)) {
+        start = end;
+        continue;
+      }
+      while (end < lines.length && lines[end].depth === lines[start].depth && lead(lines[end])?.role === role && lead(lines[end]).box.top > lead(lines[end - 1]).box.top + 4) end++;
+      const run = lines.slice(start, end);
+      start = end;
+      if (run.length < 3) continue;
+      const spots = run.map(line => [line, lead(line).element]).map(([line, element]) => {
+        const style = styleOf(element);
+        return { line, lefts: /center|right|end/.test(style.textAlign + ' ' + style.justifyContent) && !/space/.test(style.justifyContent) ? null : leftsOf(element) };
+      });
+      if (spots.some(({ lefts }) => !lefts) || new Set(spots.map(({ lefts }) => Math.round(lefts.text))).size > Math.max(2, run.length / 3)) continue;
+      const outer = [];
+      for (const { line, lefts } of spots) {
+        while (outer.length && !(lefts.first > outer.at(-1).first + 5 && lefts.text > outer.at(-1).text + 5)) outer.pop();
+        if (outer.length) levels.set(line, outer.length);
+        outer.push(lefts);
+      }
+    }
+    return levels;
+  };
+  const whereOf = entry => {
+    if (!entry.row) return entry.section;
+    if (entry.element.matches('input[type=radio],input[type=checkbox],[role=radio]') && groupLabel(entry.element)) return entry.row;
+    const row = rowHolder(entry.element, entry.name);
+    const short = row ? shortLabel(row) : entry.row;
+    if (short !== entry.name) return short;
+    return entry.name && entry.row.endsWith(' ' + entry.name) ? entry.row.slice(0, -entry.name.length - 1) : entry.row;
+  };
   const renderLines = result => {
+    const levels = setIn(result.lines);
     const counts = new Map();
     for (const entry of result.entries) if (!entry.dropped && !entry.plain) {
       const key = entry.role + '\u0001' + entry.name;
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     const out = [];
-    let recent = '';
+    const says = new Map(result.lines.map(line => [line, line.parts.filter(part => !part.dropped && !part.entry?.dropped && !part.bar)]));
+    const naming = entry => entry && !entry.container && /^(textbox|searchbox|combobox|spinbutton|slider|select|date|color|file|switch|checkbox|clickable|button)$/.test(entry.role) && entry.name;
+    result.lines.forEach((line, at) => {
+      const parts = says.get(line);
+      const next = result.lines[at + 1];
+      parts.forEach((part, position) => {
+        if (part.entry || part.marker || line.structure || line.row) return;
+        const after = position + 1 < parts.length ? parts[position + 1] : parts.length === 1 && next?.depth === line.depth && !next.structure ? says.get(next)[0] : null;
+        if (after?.entry && naming(after.entry) === part.text) part.dropped = true;
+      });
+      const first = next?.depth === line.depth && !next.structure ? says.get(next)[0] : null;
+      if (parts.length > 1 && !line.structure && !line.row && first?.entry && parts.every(part => !part.entry && !part.marker) && naming(first.entry) === clean(parts.map(part => part.text).join(' '))) for (const part of parts) part.dropped = true;
+    });
     for (const line of result.lines) {
       let before = null;
+      let told = '';
+      const margin = ' '.repeat(line.depth + (levels.get(line) || 0));
       const spoken = line.parts.some(part => !part.entry && !part.dropped && !part.bar && !part.marker && /\p{L}{2}/u.test(part.text || ''));
       const parts = foldParts(line.parts.map(part => (spoken && !part.dropped && part.entry?.dropped && part.entry.role === 'link' && part.entry.name ? { text: part.entry.name, before: true, after: true } : part)).filter(part => !part.dropped && !part.entry?.dropped));
       const off = parts.every(part => part.bar || part.off || (part.entry && part.scroll === undefined && isOff(part.entry))) ? parts.flatMap(part => part.off || (part.entry ? [part.entry.name] : [])) : null;
@@ -1866,31 +2166,31 @@
         if (part.scroll !== undefined && part.entry) piece = `${part.text} [${part.entry.record.id}] (${part.scroll})`;
         else if (part.entry) {
           const { entry } = part;
-          const bare = entry.row && entry.name && entry.row.endsWith(' ' + entry.name) ? entry.row.slice(0, -entry.name.length - 1) : entry.row;
-          const where = bare || entry.section;
-          const ambiguous = !entry.container && where && (!entry.name || counts.get(entry.role + '\u0001' + entry.name) > 1);
-          const stated = (line.row && ahead.replace(/[\s|]/g, '').length > 3) || (!!bare && flat(recent + ' ' + ahead).includes(flat(bare).slice(0, 24).trim()));
+          const doubtful = !entry.container && (entry.row || entry.section) && (!entry.name || counts.get(entry.role + '\u0001' + entry.name) > 1);
+          const where = doubtful ? whereOf(entry) : '';
+          const stated = (line.row && ahead.replace(/[\s|]/g, '').length > 3) || (!!entry.row && flat(ahead).includes(flat(where).slice(0, 24).trim())) || parts.some(other => !other.entry && !other.bar && other.text && flat(other.text) === flat(where)) || where === told;
+          if (doubtful && !stated) told = where;
           const date = /^(clickable|button|cell|option)$/.test(entry.role) && !entry.container && entry.name ? dayParts(entry.name) : null;
           const short = date && before && before.role === entry.role && before.frame === date.frame && +date.day === +before.day + 1;
           before = date && { ...date, role: entry.role };
-          piece = short ? `[${entry.record.id}] ${date.day}` + stateOf(entry.element, entry.role, entry.name) + (entry.note ? ` (${entry.note})` : '') : renderEntry(entry, ambiguous && !stated && !(date && entry.name) ? where : '');
+          piece = short ? `[${entry.record.id}] ${date.day}` + stateOf(entry.element, entry.role, entry.name) + (entry.note ? ` (${entry.note})` : '') : renderEntry(entry, doubtful && !stated && !(date && entry.name) ? where : '');
         } else piece = part.text;
+        if (previous?.entry?.container && previous.entry.role === 'clickable') text += ':';
         if (text) {
           const glued = previous && !previous.entry && !part.entry && !part.apart && !previous.after && !part.before;
           const punctuation = previous?.entry && !part.entry && /^[,.;:!?)]/.test(piece);
           text += glued || punctuation || (part.entry && /[([]$/.test(text)) ? '' : part.apart && !part.entry && !previous.entry ? ' · ' : ' ';
         }
-        text += piece;
+        text += part.apart && !part.entry && /·$/.test(text.trimEnd()) ? piece.replace(/^·\s*/, '') : piece;
         if (!part.bar) pieces.push(piece);
         previous = part;
       }
       const genuine = new Set(parts.filter(part => part.entry).flatMap(({ entry }) => [entry.record.id, entry.blocker ? /^\[(.+)\]$/.exec(describeBlocker(entry.blocker))?.[1] : null]));
       text = text.replace(FORGED_ID, (whole, id) => (genuine.has(id) ? whole : `(${id})`));
       if (!parts[0].entry && !line.structure && !parts[0].marker && LEADING_MARK.test(text)) text = '\\' + text;
-      recent = (recent + '\n' + text).slice(-700);
       const primary = parts.find(part => part.entry)?.entry.record.id;
-      if (!primary && !line.structure && out.at(-1)?.text === ' '.repeat(line.depth) + text) continue;
-      out.push({ text: ' '.repeat(line.depth) + text, id: primary, structure: line.structure, frame: line.frame, pieces, off: off?.length ? off : null });
+      if (!primary && !line.structure && out.at(-1)?.text === margin + text) continue;
+      out.push({ text: margin + text, id: primary, structure: line.structure, frame: line.frame, pieces, off: off?.length ? off : null });
     }
     return foldLines(out);
   };
@@ -1948,7 +2248,7 @@
     }
     return after.map((line, position) => position).filter(position => !kept.has(position));
   };
-  const diffLines = (before, after, scrolled) => {
+  const diffLines = (before, after, scrolled, shorter) => {
     const old = countTexts(before);
     const now = countTexts(after);
     const take = (counts, key) => {
@@ -1992,6 +2292,10 @@
         continue;
       }
       added++;
+      if (shorter?.get(line) === null) {
+        previousKept = text;
+        continue;
+      }
       const part = partly(line);
       if (previousKept !== null && part !== '') out.push('@ after ' + clip(previousKept, 70));
       previousKept = null;
@@ -2005,7 +2309,7 @@
       }
       const changed = line.id && oldIds.has(line.id);
       if (changed) changedIds.add(line.id);
-      out.push((changed ? '~ ' : '+ ') + text);
+      out.push((changed ? '~ ' : '+ ') + (shorter?.get(line).trim() ?? text));
     }
     const gone = removed.filter(line => !line.id || !changedIds.has(line.id));
     if (scrolled && gone.length) out.push(`-- ${gone.length} earlier lines scrolled out of view`);
@@ -2065,10 +2369,128 @@
 
   const takeVanished = lines => {
     const squash = text => text.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
-    const present = squash(document.body?.innerText || '') + squash(lines.map(line => line.text).join(''));
-    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)));
+    const wordsOf = text => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const shown = [document.body?.innerText || '', ...lines.map(line => line.text)].join('\n');
+    const present = squash(shown);
+    const all = wordsOf(shown);
+    const stands = text => {
+      const wanted = wordsOf(text).slice(0, 12);
+      return wanted.length > 2 && all.some((word, start) => {
+        if (word !== wanted[0]) return false;
+        let at = start;
+        return wanted.slice(1).every(next => {
+          const step = all.slice(at + 1, at + 5).indexOf(next);
+          at += step + 1;
+          return step >= 0;
+        });
+      });
+    };
+    const redrawn = node => node?.nodeType === 1 && !node.matches('[role=alert],[role=status],[aria-live]') && (!!node.querySelector('input:not([type=hidden]),select,textarea') || node.querySelectorAll(CONTROL_SELECTOR).length > 2);
+    const news = node => node?.nodeType !== 1 || /toast|snack|notif|alert|message|flash|banner/i.test(node.getAttribute('class') || '') || node.matches('[role=alert],[role=status],[aria-live]');
+    const part = node => node?.nodeType === 1 && (node.matches('[role=option],[role=listbox],[role=menu],[role=menuitem],li,ul') || !!node.querySelector('h1,h2,h3,h4,[role=heading],[role=option],button,a[href],[role=button]'));
+    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected && !redrawn(node.deref()) && (news(node.deref()) || !part(node.deref()))).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
     store.journal = [];
     return [...new Set(vanished)].slice(-6).map(text => clip(text, 140));
+  };
+
+  const SPARED = 300;
+  const spoken = text => text.replace(/<[^<>\s]*>/g, ' ').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const withoutGiven = (lines, given) => {
+    const all = ` ${spoken(given.replace(FORGED_ID, ' '))} `;
+    let at = 0;
+    const isGiven = text => {
+      const wanted = spoken(text.replace(/^img "/, ''));
+      if (!wanted) return false;
+      let found = all.indexOf(` ${wanted} `, at);
+      if ((found < 0 || found - at > 80) && wanted.length < 24) return false;
+      if (found < 0) found = all.indexOf(` ${wanted} `);
+      if (found < 0) return false;
+      at = found + wanted.length + 1;
+      return true;
+    };
+    const items = lines.map(line => {
+      const indent = line.text.length - line.text.trimStart().length;
+      const heading = /^#+ /.test(line.text.trim());
+      const pieces = line.pieces || [line.text.trim()];
+      const holds = pieces.some(piece => /\[(f\d+)?e\d+\]/.test(piece));
+      if (line.structure) return { line, indent, group: !holds, text: line.text };
+      if (!holds) return { line, indent, heading, group: heading && isGiven(line.text), text: heading || !isGiven(line.pieces ? pieces.join(' ') : line.text) ? line.text : null };
+      const left = [];
+      pieces.forEach((piece, position) => {
+        const control = /^\[(?:f\d+)?e\d+\]/.test(piece);
+        const known = isGiven(control ? /"([^"]*)"/.exec(piece)?.[1] || '' : piece);
+        if (control || !position || !known) left.push(piece);
+        else if (left.at(-1) !== '…') left.push('…');
+      });
+      return { line, indent, text: left.includes('…') ? ' '.repeat(indent) + left.join(' ') : line.text };
+    });
+    for (let position = items.length - 1; position >= 0; position--) {
+      const { group, heading, indent } = items[position];
+      if (!group) continue;
+      let used = false;
+      let held = heading;
+      for (let next = position + 1; next < items.length && !used; next++) {
+        const other = items[next];
+        if (heading ? other.indent < indent || (other.heading && other.indent <= indent) : other.indent <= indent) break;
+        held = true;
+        used = other.text !== null;
+      }
+      if (held && !used) items[position].text = null;
+    }
+    return new Map(items.map(({ line, text }) => [line, text]));
+  };
+
+  const LAYER = 'dialog[open],[aria-modal=true],[role=dialog],[role=alertdialog],[role=menu],[role=listbox]';
+  const layerKind = element => {
+    const role = explicitRole(element);
+    return role === 'menu' ? 'menu' : role === 'listbox' ? 'list' : element === store.modal || element.matches(DIALOG) ? 'dialog' : 'popover';
+  };
+  const layerTitle = element => {
+    const heading = [...element.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')].find(each => each.checkVisibility({ visibilityProperty: true }) && clean(each.innerText));
+    return clean(textOfIds(element, 'aria-labelledby') || element.getAttribute('aria-label') || heading?.innerText);
+  };
+  const isLayerShown = element => element.isConnected && element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && areaOf(intersect(reachBox(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) > 400;
+  const floats = element => {
+    if (element.matches(':modal,:popover-open')) return true;
+    for (let node = element, climbs = 0; node && node !== document.body && climbs < 5; node = composedParent(node), climbs++) if (/fixed|absolute/.test(styleOf(node).position)) return true;
+    return false;
+  };
+  const layersBeside = element => {
+    const box = reachBox(element);
+    const [across, down] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+    return new Set([[box.left + 4, box.bottom + 14], [across, box.bottom + 14], [box.right - 4, box.bottom + 14], [box.left + 4, box.top - 14], [across, box.top - 14], [box.right + 14, down], [box.left - 14, down]].map(point => topLayer(...point)).filter(layer => layer && !composedContains(layer, element)));
+  };
+  addEventListener('pointerdown', event => {
+    const target = event.composedPath()[0];
+    store.pressed = target?.nodeType === 1 ? { element: target, beside: layersBeside(target) } : null;
+  }, true);
+  const noteLayers = step => {
+    const modal = openModal({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    const shown = new Set([...document.querySelectorAll(LAYER)].filter(element => isLayerShown(element) && floats(element)));
+    if (modal) shown.add(modal);
+    if (step && store.pressed?.element.isConnected) for (const layer of layersBeside(store.pressed.element)) {
+      if (!store.pressed.beside.has(layer) && ![...shown].some(other => composedContains(layer, other) || composedContains(other, layer)) && areaOf(boxOf(layer)) < 0.7 * innerWidth * innerHeight && layer.querySelector(CONTROL_SELECTOR) && layerTitle(layer)) shown.add(layer);
+    }
+    const label = element => `${layerKind(element)}|${layerTitle(element)}`;
+    const known = store.layers;
+    const lost = new Map([...known].filter(([element]) => !element.isConnected).map(([, each]) => [each.label, each.step]));
+    store.layers = new Map([...known].filter(([element, each]) => !shown.has(element) && each.label.startsWith('popover|') && isLayerShown(element)));
+    for (const element of shown) {
+      const name = label(element);
+      store.layers.set(element, known.get(element) || { label: name, step: lost.get(name) ?? step });
+    }
+  };
+  const layerLines = (modal, reply) => {
+    const named = element => {
+      const title = layerTitle(element);
+      return title ? `the ${layerKind(element)} ${quote(title, 80)}` : `a ${layerKind(element)}`;
+    };
+    const out = [];
+    for (const [element, each] of store.layers) if (each.step && element !== modal && isLayerShown(element)) out.push(`(step ${each.step} opened ${named(element)})`);
+    const step = modal && store.layers.get(modal)?.step;
+    if (modal) out.unshift(`(${step ? `step ${step} opened ${named(modal)}` : `${named(modal)} is open`}; the page behind it cannot be used until it closes)`);
+    if (reply) for (const each of store.layers.values()) each.step = 0;
+    return out;
   };
 
   const read = (options = {}) => {
@@ -2097,7 +2519,6 @@
       for (const text of inner || []) all.push({ text: indent + text, id: /\[((?:f\d+)?e\d+)\]/.exec(text)?.[1] });
     }
     if (options.linesOnly) return { lines: all.map(line => line.text), ids: idMap(entries), ms: performance.now() - started };
-    if (modal) all.unshift({ text: '(a dialog or menu is open; the page behind it cannot be used until it closes)' });
     const outside = takeOutside();
     const vanished = takeVanished(all);
     const scroll = scrollY;
@@ -2108,8 +2529,12 @@
     store.lastPlace = place;
     let mode = 'full';
     let body = all.map(line => line.text).concat(tail);
+    let short = null;
+    const shorter = options.given && withoutGiven(all, options.given);
+    const scrolled = Math.abs(scroll - store.lastScroll) > 4;
+    if (shorter) short = all.map(line => shorter.get(line)).filter(text => text !== null).concat(tail);
     if (before && !options.full && !options.whole) {
-      const { out, added, removed } = diffLines(before, all, Math.abs(scroll - store.lastScroll) > 4);
+      const { out, added, removed } = diffLines(before, all, scrolled);
       if (!added && !removed) {
         mode = 'same';
         const redrawn = !back && [...store.restyled].flatMap(element => [element, element.parentElement]).some(element => {
@@ -2118,24 +2543,32 @@
           const box = intersect(boxOf(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
           return widthOf(box) * heightOf(box) > 2500;
         });
-        body = [back ? '(the dialog is closed; the page is as it was before)' : redrawn ? '(no text or control on screen changed, but something moved or was redrawn; see:true shows it)' : '(nothing on screen changed)'];
+        body = [back ? '(the dialog is closed; the page is as it was before)' : redrawn ? '(no text or control on screen changed, but something moved or was redrawn; see:true shows it)' : options.since ? `(nothing on screen changed since ${options.since})` : options.busy ? '(the screen shows the same as in the last reply)' : '(nothing on screen changed)'];
+        short = null;
       } else if (out.join('\n').length < body.join('\n').length * 0.85) {
         mode = 'delta';
-        body = (back ? ['(the dialog is closed; changes against the page before it opened)'] : []).concat(out, tail.filter(line => !store.lastTail.includes(line)));
+        const whole = lines => (back ? ['(the dialog is closed; changes against the page before it opened)'] : []).concat(lines, tail.filter(line => !store.lastTail.includes(line)));
+        body = whole(out);
+        if (shorter) short = whole(diffLines(before, all, scrolled, shorter).out);
       }
     }
+    const spared = !!short && body.join('\n').length - short.join('\n').length >= SPARED;
+    if (spared) body = short;
+    const layers = layerLines(modal && store.modal, options.reply);
+    if (!options.reply) store.told = (body = layers.concat(body)).join('\n');
+    const rest = options.shown && store.told.slice(store.told.lastIndexOf('\n', options.shown) + 1);
     store.restyled.clear();
     store.lastLines = all;
     store.lastTail = tail;
     store.lastScroll = scroll;
     store.seen[place] = { lines: all, path: location.origin + location.pathname };
-    return { url: clip(location.href, 400).replace(FORGED_ID, '($1)'), title: clean(document.title), mode, text: body.join('\n'), vanished, outside, ids: idMap(entries), ms: performance.now() - started };
+    return { url: clip(location.href, 400).replace(FORGED_ID, '($1)'), title: clean(document.title), mode, text: body.join('\n'), rest, spared, layers, inDialog: modal, vanished, outside, ids: idMap(entries), ms: performance.now() - started };
   };
   const idMap = entries => {
     const map = {};
     for (const entry of entries) {
       const point = entry.point;
-      map[entry.record.id] = { area: /^(canvas|map|drawing)$/.test(entry.role) ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, blind: (entry.role === 'canvas' || entry.role === 'map' || (!entry.name && !entry.container && !entry.plain && !hintOf(entry.element))) && point ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, role: entry.role, name: clip(entry.name, 200), row: entry.row || undefined, section: entry.section || undefined, x: point ? Math.round(point[0]) : undefined, y: point ? Math.round(point[1]) : undefined, covered: entry.blocker !== undefined || undefined };
+      map[entry.record.id] = { area: /^(canvas|map|drawing)$/.test(entry.role) ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, blind: (entry.role === 'canvas' || entry.role === 'map' || (!entry.name && !entry.container && !entry.plain && !hintOf(entry.element))) && point ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, role: entry.role, name: clip(entry.name, 200), row: entry.row || undefined, section: entry.section || undefined, inside: entry.record.inside, x: point ? Math.round(point[0]) : undefined, y: point ? Math.round(point[1]) : undefined, covered: entry.blocker !== undefined || undefined };
     }
     return map;
   };
@@ -2154,7 +2587,7 @@
     const label = `${id} (${record.role} ${quote(record.name, 50)})`;
     if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
     if (!element?.isConnected) {
-      readAgain();
+      readAgain(record);
       if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
       element = record.element.deref();
       if (!element?.isConnected) throw new Error(`${label} is gone from the page`);
@@ -2175,7 +2608,7 @@
       if (isItself(record, name, element.getAttribute('href') || '')) return element;
       const [short, long] = [row || '', record.row].map(text => text.replace(/…$/, '')).sort((one, other) => one.length - other.length);
       if (short.length >= 12 && long.startsWith(short) && !/[\p{L}\p{N}]/u.test(long[short.length] || ' ')) return element;
-      const moved = row !== record.row && repeats(element) && !isEdited(record, row, element, name);
+      const moved = row !== record.row && repeats(element) && !stillIn(element, record.row) && !isEdited(record, row, element, name);
       const wordy = text => letters(text.replace(record.role === 'tab' ? /\d+/g : /[([]\s*\d[^()[\]]*[)\]]/g, ' '));
       const counts = /\p{L}/u.test(name) && wordy(name) === wordy(record.name) && ![...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && wordy(nameOf(other, record.role)) === wordy(name));
       if (row && moved && !counts && letters(name) !== letters(record.name)) throw new Error(`${label} was reused for ${quote(row, 50)}; read the page again`);
@@ -2334,11 +2767,13 @@
       store.nextId = Math.max(store.nextId, number);
     },
     mutations: () => store.mutations,
+    noteLayers,
     forgetVanished: () => {
       store.journal = [];
     },
     lastMutation: () => store.lastMutation,
     wasListed: test => [...store.records.values()].some(test),
+    listed: test => [...store.records.values()].filter(test),
     holdRow: element => {
       cache = newCache();
       store.heldRows = [];
@@ -2364,7 +2799,7 @@
         cache = newCache();
         frameOffsets = new Map();
       },
-      companionsOf, isCardVeil,
+      companionsOf, isCardVeil, dropdownOf, popupBy, foldOf, drawnOff,
       riders: modal => ridersOver(modal, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
       modal: () => openModal({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
       record: id => store.records.get(id),
@@ -2415,12 +2850,15 @@
         return entry.record.id;
       },
       atSpot,
+      stateOf,
+      sameSpot,
       stoodBeside: (element, record) => {
         const other = store.byElement.get(element);
         return !!other && other !== record && other.born <= record.seen;
       },
       rebind: (id, element) => {
         const record = store.records.get(id);
+        if (record.inside !== isInside(element)) throw new Error(`${id} (${record.role} ${quote(record.name || record.row || record.around || '', 50)}) is gone from the page`);
         unindex(record);
         record.element = new WeakRef(element);
         record.target = undefined;

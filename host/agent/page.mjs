@@ -752,6 +752,7 @@ export function createPage({ link, tabId, ids }) {
     if (!world?.session) {
       const heardBefore = await heard();
       for (let attempt = 0; ; attempt++) {
+        if (attempt) await options.again?.();
         const start = await handsOn(id, 'presses', id);
         try {
           brisk = /being redrawn/.test(moved);
@@ -798,7 +799,7 @@ export function createPage({ link, tabId, ids }) {
     }
     await wait(250);
   };
-  const pressOnce = async (id, { at, text, button = 'left', count = 1, option, modifiers = 0 } = {}) => {
+  const pressOnce = async (id, { at, text, button = 'left', count = 1, option, modifiers = 0, again } = {}) => {
     if (option === undefined) {
       const rest = await handsOn(id, 'moving', id);
       if (rest) {
@@ -836,6 +837,7 @@ export function createPage({ link, tabId, ids }) {
       if (Math.hypot(nowX - x, nowY - y) < 6 && !rest) break;
       if (rest) await wait(Math.min(rest, 700));
     }
+    if (await again?.()) return pressOnce(id, { at, text, button, count, option, modifiers });
     await clickHere(x, y, button, count, modifiers, /^f/.test(id), count > 1 && option === undefined ? () => handsOn(id, 'editorOpened', id).catch(() => false) : null);
     wake();
   };
