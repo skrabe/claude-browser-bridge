@@ -81,7 +81,7 @@ const forgetTab = key => {
   clearTimeout(views.get(key)?.timer);
   for (const each of [pages, tasks, views, paused, stopped, openers, shownAt, waitedFor, busySince, calm]) each.delete(key);
 };
-const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, stale: null, days: new Map(), filled: [], last: null, usedAt: 0 });
+const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, stale: null, days: new Map(), kept: new Map(), scene: null, shifted: '', filled: [], last: null, usedAt: 0 });
 const adopt = async tabId => {
   for (const [key, known] of pages) if (known.tabId === tabId) return key;
   const key = 't' + ++opened;
@@ -1154,6 +1154,7 @@ const contentOf = async (id, options) => {
   const blank = title => ['', title].includes(String(value).replace(/\s+/g, ' ').trim());
   const { title } = (await page().handsOn(id, 'mayFill', id)) || {};
   if (title == null || !blank(title)) return value;
+  await holdStill(id);
   await page().handsOn(id, 'scrollTo', id);
   for (let round = 0; round < 12 && blank(title); round++) {
     await wait(150);
@@ -1162,7 +1163,15 @@ const contentOf = async (id, options) => {
   return value;
 };
 const pressSafely = (id, context, options) => reachSafely(() => page().press(id, options), context, id);
+const holdStill = async id => {
+  if (await page().handsOn(id, 'holdStill', id).catch(() => false)) page().notes.shifted = id;
+};
+const putBack = async () => {
+  const { shifted } = page()?.notes || {};
+  if (shifted && (await page().handsOn(shifted, 'putBack').catch(() => true))) page().notes.shifted = '';
+};
 const reachSafely = async (work, context, id) => {
+  await holdStill(id);
   let shut = false;
   let loading = false;
   const patience = awake() + 3000;
@@ -1483,7 +1492,7 @@ const pickIn = async (id, step, context, { met, bad }) => {
     await selectFrom(id, step.text, context);
     chosen();
   } catch (error) {
-    if (step.maybe && /^opened \S+ but no option|^no option /.test(error.message)) {
+    if (step.maybe && !error.delivered && /^opened \S+ but no option|^no option |has no visible area|is gone from the page|is covered by|ignores clicks/.test(error.message)) {
       if (await page().handsOn(id, 'isOpen', id).catch(() => false)) await page().chord('Escape');
       return void context.log.push(`skipped: ${error.message}`);
     }
@@ -1804,7 +1813,7 @@ const act = async (kind, id, step, context, bad, met) => {
   if (context.open.slipped && context.next && !QUIET.test(context.next.do) && !after.moved && !after.sent.length) throw Object.assign(new Surprise(`the click on ${say(targetOf(step.on))} may have missed, and the next step would change something. Check on the screen whether it did its work`), { delivered: true });
   if (state && !state.once && !after.moved) {
     const now = await page().handsOn(id, 'tick', id).catch(() => null);
-    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}`), { delivered: true });
+    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? ': the page itself cancelled the click' : ''}`), { delivered: true });
   } else if (!text && !context.touched.has(id) && !after.changed && !after.sent.length && !after.downloads.length) {
     if (FULL.test(known.get(id)?.name || targetOf(step.on)?.text || '')) return void context.log.push('fullscreen did not start: the browser allows it only for the tab in front. The page works the same without it');
     context.log.push('a click had no visible effect');
@@ -1973,6 +1982,7 @@ const steps = async (list, context) => {
         }
       }
       if (inner.rowOf) await page().handsOn(inner.rowOf, 'settleRow').catch(() => {});
+      if (step.do !== 'hover') await putBack();
       if (last?.text != null && here().tab === home && before === page()?.doc()) {
         const text = step.do === 'select' ? await page().hands('screenText').catch(() => null) : last.text;
         await answersLate(async () => (await page().hands('screenText')) !== text, last, 1100);
