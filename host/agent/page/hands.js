@@ -1868,7 +1868,7 @@
         done.add(element);
         const name = nameFor(element, role);
         const bare = !words(element) && !element.matches('input,textarea,select') && !isToggle(element) && !T.toggleKind(element) && !element.querySelector('img[alt]:not([alt=""])');
-        const sign = !bare && name && words(element).length < 4 && !low(name).includes(low(words(element)));
+        const sign = !bare && name && /^(button|clickable|link|tab)$/.test(role) && words(element) && words(element).length < 4 && !low(name).includes(low(words(element)));
         const state = /^(clickable|button|link|tab)$/.test(role) ? /(?:^| )(active|selected|current|expanded|collapsed|disabled)\b/.exec(T.stateOf(element, role, name || '').replace(/"[^"]*"/g, ''))?.[1] : '';
         return ` ⟬${T.idFor(element, role, clip(name || '', 200))}⟭ ${state ? `(${state}) ` : ''}${bare ? clip(name || T.hintOf(element) || role, 60) : sign ? clip(name, 60) : ''} `;
       },
@@ -2621,7 +2621,7 @@
   const choiceIn = (id, opener) => {
     const item = alive(id);
     const from = stillThere(opener);
-    if (!from || from === item || from.matches('input,textarea,select') || !(T.dropdownOf(from) || from.matches('[aria-haspopup],[role=combobox]'))) return null;
+    if (!from || from === item || from.matches('input,textarea,select') || (item.matches('button,a,input,[role=button]') && !T.dropdownOf(from) && !from.matches('[aria-haspopup],[role=combobox]'))) return null;
     if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
