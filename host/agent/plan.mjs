@@ -29,7 +29,7 @@ const CONDITION = new Set(['text', 'role', 'near', 'id', 'is', 'in', 'css', 'url
 const STEP = TOOLS.find(tool => tool.name === 'act').inputSchema.properties.steps.items.properties;
 const SETTINGS = new Set(Object.keys(STEP));
 const KINDS = new Set(STEP.do.enum);
-const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['on', 'then'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
+const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['then'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
 export const conditionOf = value => {
   if (typeof value !== 'object' || !value) return typeof value === 'string' && value.trim() ? value : wrongCondition(value);
   const { see, on, not, ...rest } = value;
@@ -52,6 +52,8 @@ export const tidy = (list, notes) => [].concat(list || []).map(given => {
     delete step.on;
   }
   const missing = (NEEDS[step.do] || []).filter(name => step[name] == null);
+  if (step.do === 'each' && step.of != null) step.of = [].concat(step.of);
+  else if (step.do === 'each' && step.on == null) missing.unshift('on');
   if (missing.length) throw new Error(`${step.do} needs ${missing.map(name => `"${name}"`).join(' and ')}: ${J(given)}. Nothing was done`);
   for (const key of Object.keys(step)) if (!SETTINGS.has(key) && !new RegExp(`\\b${key}\\b`).test(GUIDE[step.do] || '')) notes.push(`"${key}" means nothing on ${step.do} and was ignored`);
   if (step.see !== undefined && typeof step.see !== 'boolean') step.see = conditionOf(step.see);
