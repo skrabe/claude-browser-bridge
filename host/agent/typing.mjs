@@ -541,6 +541,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
       if (text && (now.gone || (!now.value && !now.focused))) {
         const next = await followField(id, goal, whole, context);
         if (next) return next;
+        if (now.gone && !whole) throw new Surprise(`${id} disappeared after the first character of "${text.slice(0, 60)}", so the rest was not typed`);
       }
       const spaced = !attempt && !step.append && text.length <= 60 && /\S\s+\S/.test(text) && now.value && now.value !== '(hidden)' && now.value !== text.replace(/\s+/g, ' ').trim();
       if ((now.whole && !spaced) || now.gone || step.here || (step.append && raw == null && now.size !== size)) break;

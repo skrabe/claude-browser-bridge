@@ -13,6 +13,10 @@ export const pages = {
   icons: `<title>Icons</title><h1>Icons</h1><button onclick="out.textContent='starred'"><svg class="icon-star" data-icon="star" width=20 height=20><rect width=20 height=20 /></svg></button><button onclick="out.textContent='binned'"><svg data-icon="trash" width=20 height=20><rect width=20 height=20 /></svg></button>
     <div style="cursor:pointer;width:400px;padding:4px" onclick="out.textContent+='row '"><span style="display:inline-block;width:20px">MP</span><span style="cursor:pointer;display:inline-block;width:360px" onclick="out.textContent+='subject '">Research findings of March</span></div>
     <p id=out></p>`,
+  twins: `<title>Twins</title><h1>People</h1><div id=app></div><script>let typed='',top1='';function draw(){app.innerHTML='<input id=global placeholder="Find people"><input id=local placeholder="Find people"><p id=said></p>';app.querySelector('#global').value=top1;app.querySelector('#local').value=typed;said.textContent='Shown for: '+typed;local.oninput=e=>{typed=e.target.value;draw()};app.querySelector('#global').oninput=e=>{top1=e.target.value}}draw()</script>`,
+  deafroute: `<title>Routes</title><main id=m></main><script>const go=()=>{const id=location.hash.slice(2);if(id||!m.innerHTML)m.innerHTML='<h1>'+(id?'Patient '+id:'All patients')+'</h1>'};onhashchange=go;go()</script>`,
+  drawn: `<title>Drawn</title><style>.custom-checkbox{width:16px;height:16px;border:1px solid}.checked{background:#00f}label{cursor:pointer;display:flex}</style><h1>Interests</h1><div id=app></div><label>Notes (optional)</label><input id=n><script>const on={Jobs:true,School:false,Events:false};function draw(){app.innerHTML=Object.keys(on).map(k=>'<label class="checkbox-row" data-k="'+k+'"><div class="custom-checkbox'+(on[k]?' checked':'')+'"></div><span>'+k+'</span></label>').join('')}document.addEventListener('click',e=>{const k=e.target.closest('[data-k]')?.dataset.k;if(k){on[k]=!on[k];draw()}});draw()</script>`,
+  moved: `<title>Moved</title><main id=m></main><button onclick="n+=2;draw()">More</button><script>let n=7;function draw(){m.innerHTML='<div><button data-n='+n+'>Friends '+n+'</button><button>Work 3</button></div>'}draw()</script>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -56,5 +60,23 @@ export const cases = [
   ['the same read in a loop is printed once', 'long', async ({ act, ok }) => {
     const reply = await act({ do: 'each', of: ['a', 'b', 'c'], then: [{ do: 'read', on: 'main', as: 'it' }, { do: 'js', code: '1' }] });
     ok('once', (reply.s.match(/the same as the one above/g) || []).length === 2 && !/ran a script[^]*ran a script/.test(reply.s), reply.s);
+  }],
+  ['a field drawn anew at the first letter gets the whole text, also beside its twin', 'twins', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'type', on: { role: 'textbox', text: 'Find people', which: 'last' }, text: 'Stanford' });
+    ok('whole', (await js('app.querySelector("#local").value + "|" + app.querySelector("#global").value')) === 'Stanford|', reply.s);
+  }],
+  ['an address the page does not follow is loaded', 'deafroute', async ({ act, ok }) => {
+    const reply = await act({ do: 'goto', url: '#/7' }, { do: 'goto', url: '#/' }, { do: 'read', on: 'main' });
+    ok('loaded', /All patients/.test(reply.s) && /so it was reloaded/.test(reply.s), reply.s);
+  }],
+  ['a drawn tick box in a label shows its state and takes check', 'drawn', async ({ first, act, js, ok }) => {
+    ok('state', /checkbox "Jobs" checked/.test(first.s) && /checkbox "School"(?! checked)/.test(first.s), first.s);
+    const reply = await act({ do: 'check', on: 'Jobs' }, { do: 'check', on: 'School' }, { do: 'type', on: { label: 'Notes', role: 'textbox' }, text: 'hi' });
+    ok('set', (await js('JSON.stringify(on) + n.value')) === '{"Jobs":true,"School":true,"Events":false}hi', reply.s);
+  }],
+  ['an id that is gone names what stands there now', 'moved', async ({ first, act, ok }) => {
+    const id = /\[(e\d+)\] button "Friends 7"/.exec(first.s)?.[1];
+    const reply = await act({ do: 'click', on: 'More' }, { do: 'click', on: id });
+    ok('followed or told', /Plan finished|In its place now: \[e\d+\] button "Friends 9"/.test(reply.s), reply.s);
   }],
 ];

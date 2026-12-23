@@ -5,7 +5,7 @@
   const T = reader.tools;
   const { clean, clip, gatherText, roleOf, nameOf, shadowOf, sameOriginDocument, styleOf, reachBox, shellOf, CONTROL_ROLES, CONTROL_SELECTOR, SKIP_TAGS } = T;
   const low = text => clean(text).toLowerCase().replace(/[\u2010-\u2015\u2212]/g, '-').replace(/(\d) ?- ?(?=\d)/g, '$1-').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u201c-\u201e]/g, '"').replace(/\u2026/g, '...');
-  const plain = text => low(text).replace(/([\s:*]|\.{3})+$/g, '').replace(/^[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/u, '');
+  const plain = text => low(text).replace(/\s*\((optional|required)\)\s*\*?$/, '').replace(/([\s:*]|\.{3})+$/g, '').replace(/^[^\p{L}\p{N}]+(?=[\p{L}\p{N}])/u, '');
   const uncounted = text => plain(text).replace(/\s*[(\[]?\d+[)\]]?$/, '');
 
   const hasBox = element => {
@@ -447,6 +447,14 @@
     if (!item || item.role !== record.role || clean(item.name) !== clean(record.name) || (node.getAttribute('href') || '') !== record.href || T.stoodBeside(node, record)) return null;
     return [...node.parentElement.children].some(other => other !== node && controls().some(each => each.element === other && each.role === item.role && each.name === item.name)) ? null : node;
   };
+  const placeTaken = id => {
+    const record = T.record(id);
+    if (!record) return '';
+    const kin = controls().filter(item => item.role === record.role && visible(item.element));
+    const counted = uncounted(record.name || '') ? kin.filter(item => uncounted(item.name) === uncounted(record.name)) : [];
+    const there = counted.length === 1 ? counted : kin.filter(item => T.sameSpot(item.element, record));
+    return there.length === 1 ? describeAll(there)[0] : '';
+  };
   const alive = id => {
     const element = seek(id);
     if (standsAt.has(id)) notePlace(id, element);
@@ -643,7 +651,7 @@
     return due ? list.filter(item => !LISTED.test(item.role)) : list;
   };
   const narrow = (list, target) => {
-    if (target.label) list = list.filter(item => low(leadOf(item.element)) === low(target.label));
+    if (target.label) list = list.filter(item => plain(leadOf(item.element)) === plain(target.label));
     if (target.in) {
       const inside = scopeFor(target.in);
       let held = list.filter(item => inside(item.element));
@@ -3225,7 +3233,10 @@
     } catch {}
     const active = deepActive();
     const kin = controls().filter(item => item.element !== own && item.element.matches('input,textarea') && T.TEXT_INPUT_ROLES.has(item.role) && item.role === record?.role && clean(item.name) === clean(record.name));
-    const item = kin.find(each => each.element === active) || (!own && kin.length === 1 && record.name ? kin[0] : null);
+    const was = record?.element?.deref();
+    const face = element => ['id', 'name', 'class', 'placeholder'].map(name => element.getAttribute(name) || '').join('|');
+    const twins = !own && was ? kin.filter(each => face(each.element) === face(was)) : [];
+    const item = kin.find(each => each.element === active) || (!own && kin.length === 1 && record.name ? kin[0] : null) || (twins.length === 1 ? twins[0] : null);
     if (!item) return null;
     const squash = value => String(value).replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
     const [value, wanted] = [squash(item.element.value), squash(text)];
@@ -3395,7 +3406,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, faceNamed, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, faceNamed, placeTaken, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {

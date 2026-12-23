@@ -482,7 +482,8 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
       }
       if (maybe) return null;
       const over = target.id && / is gone from the page$/.test(error.message) && !known.get(target.id)?.inside ? await behindDialog() : '';
-      throw new Surprise(over ? `${error.message.replace(/ is gone from the page$/, ' cannot be reached')}${over}` : error.message);
+      const now = !over && target.id && / is gone from the page$/.test(error.message) ? await page().handsOn(target.id, 'placeTaken', target.id).catch(() => '') : '';
+      throw new Surprise(over ? `${error.message.replace(/ is gone from the page$/, ' cannot be reached')}${over}` : now ? `${error.message}. In its place now: ${now}` : error.message);
     }
     if ((found.wide || (found.loose && /^(click|upload)$/.test(act))) && learned < 0) {
       learned = awake();
@@ -1675,6 +1676,7 @@ const readEach = async (step, target, context) => {
 const withIds = context => !context.looping && !context.mute;
 const readAt = async (id, step, context, asked) => {
   try {
+    await stillness();
     const stale = page().notes.stale?.texts.get(J(targetOf(asked)));
     const read = async () => ((await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : contentOf(id, { links: !!step.links, max: step.max, ids: withIds(context) }));
     if (stale !== undefined) await spinnerGone();
@@ -2237,6 +2239,12 @@ const stillThere = async (before, context) => {
     active = (await running()) ? 'a request' : await page().hands('busyWith').catch(() => '');
     if (active) quiet = Math.max(quiet, awake() + 1000);
   }
+  if (!active && /#!?\//.test(now) && !page().notes.typedNow.size) {
+    await page().reload();
+    await page().loaded().catch(() => {});
+    await page().settle(60, 900).catch(() => {});
+    if (!(await still())) return void context.log.push('the address changed but the page did not follow, so it was reloaded');
+  }
   context.log.push(active ? 'the address changed, but after 10 s the page is still loading and shows the same as before it; use wait {see} with what you expect' : 'the address changed, but the page still shows the same as before it; if it should not, use reload');
 };
 const isBare = step => step.do === 'read' && step.on == null && step.in == null && !step.links && !step.max;
@@ -2499,7 +2507,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
     const last = page()?.notes.last;
     pause(context, error);
     plain = TEXT_ONLY.test(trouble || page()?.broken()?.code || '');
-    const later = rest.length ? `, which also runs the ${rest.length} later steps` : '';
+    const later = rest.length ? `, which also runs the ${rest.length} later steps (${rest.slice(0, 5).map(each => trailOf(plainly(each))).join(', ')}${rest.length > 5 ? ', …' : ''}); resume:"skip" runs them without this one` : '';
     if (error.halted) stopped.set(here().tab, `The last plan in ${here().tab} was ended from outside (you or the user stopped it) after ${context.count.done} steps, before ${echo(plainly(step)).slice(0, 120)}. Its other steps are kept: act {resume:"retry"} goes on with them.`);
     const start = `Stopped after ${context.count.done} steps, at ${echo(plainly(step)).slice(0, 160)}: ${error.message}`;
     if (trouble) head = `${start}. ${explain({ trouble, doubt, proof, fields, half, last })}${rest.length ? ` (${rest.length} later steps are kept.)` : ''}`;

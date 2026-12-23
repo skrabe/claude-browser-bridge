@@ -528,6 +528,12 @@
     if (box.width > 90 || box.height > 48 || box.width < 8 || element.textContent.trim().length > 3) return '';
     return kind;
   };
+  const tickInside = element => {
+    if (element.tagName !== 'LABEL' && !/(checkbox|check|radio|toggle|switch)[-_]?(row|item|label|option|wrapper|field|group)?(\s|$)/i.test(element.getAttribute('class') || '')) return null;
+    if (element.control || element.querySelector(CONTROL_SELECTOR) || element.childElementCount > 6) return null;
+    const drawn = [...element.querySelectorAll('[class]')].slice(0, 12).filter(toggleKind);
+    return drawn.length === 1 && gatherText(element, 200).length < 160 ? drawn[0] : null;
+  };
   const CLASS_OFF = /(^|[\s_-])disabled(\s|$)/i;
   const drawnOff = element => !!toggleKind(element) && (CLASS_OFF.test(element.getAttribute('class') || '') || CLASS_OFF.test(element.parentElement?.getAttribute('class') || ''));
   const DOWN = /\s*([▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more|keyboard_arrow_down)\s*/g;
@@ -621,6 +627,8 @@
     if (declared !== null) return declared === 'true';
     const inner = element.querySelector('input[type=checkbox],input[type=radio]');
     if (inner) return inner.checked;
+    const tick = !toggleKind(element) && tickInside(element);
+    if (tick) return isOn(tick);
     return ON_CLASS.test(element.getAttribute('class') || '') || (toggleKind(element) === 'checkbox' && /[✓✔☑]/.test(element.textContent));
   };
 
@@ -1118,6 +1126,8 @@
       }
       const toggle = toggleKind(element);
       if (toggle) return { role: toggle };
+      const tick = tickInside(element);
+      if (tick) return { role: toggleKind(tick) };
       if (listener && !stateful && !grab) {
         const items = itemsOf(element);
         if (items.length) return { items };
@@ -2820,7 +2830,7 @@
       },
       rebind: (id, element) => {
         const record = store.records.get(id);
-        if (record.inside !== isInside(element)) throw new Error(`${id} (${record.role} ${quote(record.name, 50)}) is gone from the page`);
+        if (record.inside !== isInside(element)) throw new Error(`${id} (${record.role} ${quote(record.name || record.row || record.around || '', 50)}) is gone from the page`);
         unindex(record);
         record.element = new WeakRef(element);
         record.target = undefined;
