@@ -51,8 +51,8 @@ const lineWith = (text, words) => text.split('\n').find(line => line.includes(wo
 const indent = line => line.length - line.trimStart().length;
 export const cases = [
   ['a custom dropdown reads as one, with label, value and options', 'choice', async ({ first, ok }) => {
-    ok('value', /dropdown "From account \*" = "Harbor \*{4}1200 \(checking\)" options: Summit \*{4}3400 \(savings\) \| Coastal/.test(first.s), first.s);
-    ok('beside a switch', /dropdown "Repeat" = "Weekly" options: Monthly/.test(first.s) && !/switch "Weekly/.test(first.s), first.s);
+    ok('value', /dropdown "From account \*" = "Harbor \*{4}1200 \(checking\)" other options: Summit \*{4}3400 \(savings\) \| Coastal/.test(first.s), first.s);
+    ok('beside a switch', /dropdown "Repeat" = "Weekly" other options: Monthly/.test(first.s) && !/switch "Weekly/.test(first.s), first.s);
     ok('the label once', !/^\s*From account \*$/m.test(first.s), first.s);
     ok('nothing chosen yet', /dropdown "Reason" hint "Select reason\.\.\." options: Moved away \| Too expensive/.test(first.s), first.s);
     ok('a menu of actions stays a button', /button "Actions ▾"/.test(first.s), first.s);
