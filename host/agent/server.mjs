@@ -1685,7 +1685,7 @@ const readAt = async (id, step, context, asked) => {
     const bare = value => (typed ? String(value).replace(/\[[^\]\n]*\]/g, '[]') : value);
     if (stale !== undefined && bare(text) === bare(stale)) {
       if (await answersLate(async () => bare(await read()) !== bare(stale), page().notes.stale, typed ? 800 : undefined)) text = await read();
-      if (text === stale) context.log.push(`${step.as || say(targetOf(step.on))} reads the same as before the ${page().notes.stale.kind}`);
+      if (text === stale && !(step.max && text.length > step.max * 0.8)) context.log.push(`${step.as || say(targetOf(step.on))} reads the same as before the ${page().notes.stale.kind}`);
     }
     const inner = /^e/.test(id) && (await page().handsOn(id, 'isFrame', id));
     if (inner) {

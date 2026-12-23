@@ -27,6 +27,11 @@ export const pages = {
     <script>const held={Maker:'',Site:'',Payer:'Private'},all={Maker:['Pfizer','Merck'],Site:['Left Deltoid','Right Deltoid'],Payer:['Private','Medicare']};
     app.innerHTML=Object.keys(all).map(k=>'<div class=form-group><label>'+k+'</label><div class="dd custom-dropdown" id='+k+'><div class=dropdown-trigger><span>'+(held[k]||'Select...')+'</span><span>▾</span></div><div class="menu dropdown-menu">'+all[k].map(o=>'<div class=dropdown-option>'+o+'</div>').join('')+'</div></div></div>').join('')+'<label>Lot # <input id=lot></label>';
     app.onclick=e=>{const d=e.target.closest('.dd');if(!d)return;const o=e.target.closest('.dropdown-option');if(o){held[d.id]=o.textContent;d.querySelector('span').textContent=o.textContent;d.classList.remove('open')}else d.classList.toggle('open')}</script>`,
+  ticket: `<title>Ticket</title><h1>Ticket</h1><fieldset><legend>Priority</legend><label><input type=radio name=p value=l> Low</label><label><input type=radio name=p value=m> Medium</label></fieldset><fieldset><legend>Channel</legend><label><input type=radio name=c value=e> Email</label><label><input type=radio name=c value=t> Phone</label></fieldset><label>Subject <input id=s></label>`,
+  drugs: `<title>Drugs</title><h1>Order</h1><div style="height:150px;overflow:auto;border:1px solid"><div>Medication</div><input id=q placeholder="Search drugs" oninput="hits.innerHTML=q.value?['100mg','300mg','400mg'].map(x=>'<div class=hit style=cursor:pointer;padding:20px onclick=pick(this)>Gabapentin '+x+'</div>').join(''):''"><div id=hits></div></div><p id=out></p><script>function pick(e){out.textContent=e.textContent}</script>`,
+  toggled: `<title>Toggled</title><style>.menu{display:none}.open .menu{display:block}</style><h1>Visit</h1><div><label>Kind</label><div class="dd custom-dropdown" id=dd><div class=dropdown-trigger><span id=v>Select...</span> ▾</div><div class="menu dropdown-menu"><div class=dropdown-option>School talk</div><div class=dropdown-option>Review</div></div></div></div><script>dd.onclick=e=>{const o=e.target.closest('.dropdown-option');if(o)v.textContent=o.textContent;dd.classList.toggle('open')}</script>`,
+  editor: `<title>Editor</title><h1>People</h1><button onclick="dlg.style.display='block'">Edit</button><p id=out></p><div id=dlg style="display:none;position:fixed;inset:0;background:#fff"><div role=dialog aria-label="Edit person"><label>Name <input id=n></label><button onclick="out.textContent+=n.value+';';dlg.style.display='none'">Save</button></div></div>`,
+  kinds: `<title>Kinds</title><h1>Kinds</h1><table><tr><th>Kind<th>Length<th>Do</tr>${[['Visit', '20 min'], ['Follow-Up', '20 min'], ['Follow-Up', '40 min'], ['Talk', '40 min']].map(([kind, long]) => `<tr><td>${kind}<td>${long}<td><button onclick="out.textContent='${kind} ${long}'">Edit</button></tr>`).join('')}</table><p id=out></p>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -128,5 +133,28 @@ export const cases = [
     ok('stopped', /Stopped/.test(reply.s) && /no field matched: "Expiry"/.test(reply.s) && (await js('out.textContent')) === '', reply.s);
     const after = await act({ do: 'form', answers: [{ q: 'Maker', a: 'Merck' }, { q: 'Expiry', a: '2027' }], maybe: true }, { do: 'click', on: 'Store' });
     ok('told and stored', /no field matched: "Expiry"/.test(after.s) && /Merck/.test(await js('out.textContent')), after.s);
+  }],
+  ['form takes yes for one radio button, by name or id', 'ticket', async ({ act, find, js, ok }) => {
+    const id = /\[(e\d+)\] radio "Phone"/.exec((await find('Phone')).s)?.[1];
+    const reply = await act({ do: 'form', answers: [{ q: 'Medium', a: 'yes' }, { q: id, a: 'yes' }, { q: 'Subject', a: 'Login' }] });
+    ok('both', (await js('[...document.querySelectorAll(":checked")].map(x=>x.value).join()+s.value')) === 'm,tLogin' && !/no field/.test(reply.s), id + reply.s);
+  }],
+  ['suggestions cut off by a small box are named', 'drugs', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'type', on: 'Search drugs', text: 'Gaba' });
+    ok('named', /300mg" \(scroll for: "Gabapentin 400mg"\)/.test(reply.s), reply.s);
+    await act({ do: 'click', on: 'Gabapentin 400mg' });
+    ok('picked', (await js('out.textContent')) === 'Gabapentin 400mg', '');
+  }],
+  ['a drawn dropdown left open by a wrong pick takes the next pick', 'toggled', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'select', on: 'Kind', text: 'School lecture', maybe: true }, { do: 'select', on: 'Kind', text: 'School talk' });
+    ok('picked', (await js('v.textContent')) === 'School talk', reply.s);
+  }],
+  ['a form whose dialog closes on next is done', 'editor', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'click', on: 'Edit' }, { do: 'form', in: 'dialog', answers: [{ q: 'Name', a: 'Mila' }], next: 'Save' }, { do: 'click', on: 'Edit' }, { do: 'form', in: 'dialog', answers: [{ q: 'Name', a: 'Ana' }], next: 'Save' });
+    ok('both', (await js('out.textContent')) === 'Mila;Ana;' && /Plan finished/.test(reply.s), reply.s);
+  }],
+  ['near takes a row as a read prints it', 'kinds', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'click', on: { text: 'Edit', near: 'Follow-Up | 40 min' } });
+    ok('that row', (await js('out.textContent')) === 'Follow-Up 40 min', reply.s);
   }],
 ];

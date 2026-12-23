@@ -578,7 +578,7 @@
       if (value && value.length <= 120) {
         const caption = captionBefore(element);
         const items = popup ? choicesIn(popup) : [];
-        const texts = items.map(item => gatherText(item, 80));
+        const texts = items.map(item => gatherText(item, 80).replace(/^[✓✔☑]\s*|\s*[✓✔☑]$/gu, ''));
         const held = items.some((item, at) => isMarkedChoice(item) && (texts[at] === value || value.endsWith(': ' + texts[at])));
         if (listed || caption.sure || held || (popup && NOTHING_CHOSEN.test(value))) found = { label: caption.text, value, open: !!popup?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), choices: [...new Set(texts)].filter(text => text !== value), empty: NOTHING_CHOSEN.test(value) && !items.some(isMarkedChoice) };
       }
@@ -812,14 +812,14 @@
     const drop = /^(clickable|button)$/.test(role) ? dropdownOf(element) : null;
     if (drop) {
       if (drop.value !== name || !drop.label) out += choiceText(drop.value, drop.empty);
-      if (!drop.open && drop.choices.length) out += ' options: ' + drop.choices.slice(0, LIMITS.options).map(text => clip(text, 40).replace(/\|/g, '/')).join(' | ') + (drop.choices.length > LIMITS.options ? ` | +${drop.choices.length - LIMITS.options} more` : '');
+      if (!drop.open && drop.choices.length) out += (drop.empty ? ' options: ' : ' other options: ') + drop.choices.slice(0, LIMITS.options).map(text => clip(text, 40).replace(/\|/g, '/')).join(' | ') + (drop.choices.length > LIMITS.options ? ` | +${drop.choices.length - LIMITS.options} more` : '');
     }
     if (role === 'select' && tag === 'SELECT') {
       const chosen = [...element.selectedOptions].map(option => clean(option.text)).join(', ');
       out += ' = ' + quote(chosen, LIMITS.value);
       const options = [...element.options].filter(option => !option.selected);
       const listed = options.slice(0, LIMITS.options).map(option => clip(clean(option.text), 40).replace(/\|/g, '/') + (option.disabled || option.parentElement.disabled ? ' (disabled)' : ''));
-      if (listed.length) out += ' options: ' + listed.join(' | ') + (options.length > listed.length ? ` | +${options.length - listed.length} more` : '');
+      if (listed.length) out += (element.value ? ' other options: ' : ' options: ') + listed.join(' | ') + (options.length > listed.length ? ` | +${options.length - listed.length} more` : '');
     } else if (TEXT_INPUT_ROLES.has(role) || role === 'slider') {
       const value = 'value' in element && tag !== 'BUTTON' ? String(element.value) : element.isContentEditable ? element.innerText : (role === 'combobox' && element.querySelector('input:not([type=hidden])')?.value) || element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow') || '';
       const long = tag === 'TEXTAREA' || element.isContentEditable;
@@ -1657,6 +1657,23 @@
     }
     return false;
   };
+  const noteClipped = kept => {
+    let field = document.activeElement;
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (!field?.matches('input:not([type=password]),textarea') || !field.value) return;
+    let around = field;
+    for (let climbs = 0; climbs < 5 && composedParent(around) && !/^(BODY|MAIN)$/.test(composedParent(around).tagName); climbs++) around = composedParent(around);
+    const shown = new Set(kept.map(entry => entry.element));
+    for (const entry of kept) {
+      const { element } = entry;
+      if (entry.plain || entry.note || element === field || !/^(clickable|option|button|menuitem|listitem|link)$/.test(entry.role) || !composedContains(around, element) || !(field.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const rest = [];
+      for (let next = element.nextElementSibling; next && next.tagName === element.tagName && next.classList[0] === element.classList[0]; next = next.nextElementSibling) rest.push(next);
+      if (!rest.length || rest.some(each => shown.has(each)) || boxOf(rest[0]).bottom > innerHeight || !rest[0].checkVisibility()) continue;
+      const names = rest.map(each => gatherText(each, 60)).filter(Boolean);
+      if (names.length) entry.note = `scroll for: ${names.slice(0, 8).map(name => quote(name, 60)).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`;
+    }
+  };
   const settleReach = result => {
     const kept = [];
     const covered = [];
@@ -1702,6 +1719,7 @@
       const parent = node.parentElement || node.getRootNode().host;
       if (hit && parent && !composedContains(parent, hit) && !composedContains(hit, parent) && isOpaque(hit, parent)) part.dropped = true;
     }
+    noteClipped(kept);
     const groups = new Map();
     for (const entry of covered) {
       let top = entry.blocker;
@@ -2781,7 +2799,7 @@
         cache = newCache();
         frameOffsets = new Map();
       },
-      companionsOf, isCardVeil, dropdownOf, foldOf, drawnOff,
+      companionsOf, isCardVeil, dropdownOf, popupBy, foldOf, drawnOff,
       riders: modal => ridersOver(modal, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
       modal: () => openModal({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
       record: id => store.records.get(id),

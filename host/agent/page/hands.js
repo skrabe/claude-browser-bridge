@@ -664,6 +664,7 @@
       const said = held.length !== 1 && list.length < 60 && place ? list.filter(item => low(placeOf(item)) === low(place)) : [];
       list = said.length ? said : around ? list.filter(item => T.composedContains(around, item.element)) : held;
     }
+    if (target.near && / \| /.test(target.near)) return target.near.split(' | ').map(part => part.trim()).filter(Boolean).reduce((left, near) => (left.length > 1 || left === list ? narrow(left, { near }) : left), list);
     if (target.near) {
       const words = low(target.near);
       const score = textOf => list.map(item => [item, closeness(item.element, words, textOf)]).filter(entry => entry[1]);
@@ -1527,6 +1528,8 @@
   const match = (scope, answers) => {
     const list = fields(scope).map(field => {
       const direct = answers.find(answer => /^(f\d+)?e\d+$/.test(answer.q) && (answer.q === field.id || field.o?.some(option => option.id === answer.q)));
+      const said = field.t === 'choice' && !field.o.some(option => YES_NO.test(low(option.n))) && answers.map(answer => ({ answer, option: /^(yes|true|on)$/i.test(String(answer.a).trim()) && field.o.find(option => option.id === answer.q || low(option.n) === low(answer.q)) })).find(each => each.option);
+      if (said) return { ...field, answer: { a: said.option.n, q: said.answer.q, cover: 1 } };
       return { ...field, answer: direct || answerFor(field.q, answers, field.t, field.o) };
     });
     for (const field of list) {
@@ -2197,12 +2200,14 @@
   let before = new Set();
   const isOpen = id => {
     const element = alive(id);
+    if (!element.hasAttribute('aria-expanded') && T.dropdownOf(element)?.open) return true;
     if (element.getAttribute('aria-expanded') !== 'true' || element.matches('input:not([readonly]),textarea:not([readonly])')) return false;
     return popupsOf(element).some(popup => visible(popup) && clean(popup.innerText)) || listed().some(item => item.matches('[role=option]'));
   };
   const popupsOf = element => (element.getAttribute('aria-controls') || element.getAttribute('aria-owns') || '').split(' ').map(each => each && document.getElementById(each)).filter(Boolean);
   const markOptions = (open, id) => {
-    const popups = open ? popupsOf(alive(id)) : [];
+    const own = open && !popupsOf(alive(id)).length && T.popupBy(alive(id));
+    const popups = own ? [own] : open ? popupsOf(alive(id)) : [];
     before = new Set(open && !popups.length ? [] : listed().filter(element => !element.matches('[role=option]') && !popups.some(popup => popup.contains(element))));
     return before.size;
   };

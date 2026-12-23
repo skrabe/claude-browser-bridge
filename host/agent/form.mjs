@@ -137,6 +137,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       const missed = report();
       if (missed) context.log.push(missed);
     };
+    let pressed = '';
     let stuck = 0;
     let last = '';
     let from = 0;
@@ -249,11 +250,17 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       }
       last = mark;
       const bad = new Set(await page().hands('problems'));
-      const id = await resolve(step.next, context);
+      const id = await resolve(step.next, context, screen && !step.until ? { maybe: true, secs: 1 } : {});
+      if (!id) {
+        report();
+        context.log.push(`"${pressed}" was pressed and the form is done`);
+        return;
+      }
       const before = await formScreen(step.in);
       const start = await watchTraffic();
       const met = await meet(id, context);
       const label = nameOf(id, step.next);
+      pressed = label;
       await stake(context, label, 'click', step.again);
       await pressSafely(id, context);
       gone(context);
