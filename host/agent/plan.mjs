@@ -120,6 +120,11 @@ export const tidy = (list, notes, names = J(list ?? null)) => [].concat(list || 
     step.see = step.on;
     delete step.on;
   }
+  if (/^(if|wait|expect)$/.test(step.do) && step.see != null) for (const name of ['near', 'in', 'role', 'is', 'gone']) {
+    if (step[name] === undefined) continue;
+    if (step[name] !== false && asObject(step.see)[name] === undefined) step.see = { ...asObject(step.see), [name]: step[name] };
+    delete step[name];
+  }
   const missing = (NEEDS[step.do] || []).filter(name => step[name] == null);
   if (step.do === 'each' && step.of != null) step.of = [].concat(step.of);
   if (step.do === 'each' && step.on == null && !step.of?.length) missing.unshift('on or of');

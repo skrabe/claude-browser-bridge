@@ -665,6 +665,8 @@
       const nearest = Math.min(...scored.map(entry => entry[1].climbs));
       const level = scored.filter(entry => entry[1].climbs === nearest);
       const tight = level.filter(([, { node }]) => !level.some(([, other]) => other.node !== node && T.composedContains(node, other.node)));
+      const named = tight.length > 1 ? tight.filter(([, { node }]) => [...node.querySelectorAll('*')].slice(0, 400).some(each => (each.textContent || '').length < words.length + 40 && low(each.innerText) === words)) : [];
+      if (named.length) return named.map(entry => entry[0]);
       if (scored.length || !list.length) return tight.map(entry => entry[0]);
       const parts = matchText(world().all.filter(element => element.matches(HEADINGS) && visible(element)), target.near, element => element.innerText).map(underHeading);
       const under = parts.length ? parts : [scopeFor(target.near)];
@@ -906,7 +908,7 @@
         }
         const board = item => /^(drawing|canvas|map|code editor)$/.test(item.role);
         const wide = item => (board(item) || /^(clickable|right-click area)$/.test(item.role)) && plain(item.name) !== plain(target.text);
-        if (!target.role && !target.exact && (!list.length || list.every(wide))) {
+        if (!target.role && !target.exact && (!list.length || (list.every(wide) && !(tier === 2 && list.length === 1)))) {
           const words = byVisibleText(target.text, list.length > 0);
           if (!list.length || (words.length && list.every(item => board(item) || words.some(word => word.element !== item.element && T.composedContains(item.element, word.element))))) list = words;
         }

@@ -7,12 +7,17 @@ export const pages = {
     draw();</script>`,
   cards: `<title>Cards</title><aside><nav><div style="cursor:pointer" onclick="out.textContent='layers'"><b>L</b><span> Layers</span></div><div style="cursor:pointer" onclick="out.textContent='type'"><b>T</b><span> Typography</span></div></nav>
     <section>${['Family', 'Friends', 'Work'].map((name, at) => `<div class=label style="cursor:pointer" onclick="out.textContent='${name}'"><span>${name}</span> <span>${at + 4}</span> <button title="Edit label" onclick="event.stopPropagation()"><i class=material-icons>edit</i></button></div>`).join('')}</section></aside>
-    <main><h1>Text</h1>${['Title', 'Body', 'Quote'].map(name => `<div class=card style="cursor:pointer;padding:6px" onclick="out.textContent='${name} card'"><div>${name}</div><div>About Typography rules</div><h4>${name} style</h4><button onclick="event.stopPropagation()">Hide</button><button onclick="event.stopPropagation()"><i class=material-icons>star_border</i></button></div>`).join('')}
+    <p>Typography</p><main><h1>Text</h1>${['Title', 'Body', 'Quote'].map(name => `<div class=card style="cursor:pointer;padding:6px" onclick="out.textContent='${name} card'"><div>${name}</div><div>About Typography rules</div><h4>${name} style</h4><button onclick="event.stopPropagation()">Hide</button><button onclick="event.stopPropagation()"><i class=material-icons>star_border</i></button></div>`).join('')}
     <table><tr><th>No</th><th>Who</th></tr><tr style="cursor:pointer" onclick="out.textContent='row'"><td><a href="#1">INV-1</a></td><td>Ana</td></tr></table><p id=out></p></main>`,
   redraws: `<title>Redraws</title><div id=top></div><button onclick="draw();shout()">Go</button><div id=t></div><script>let n = 0; const draw = () => { n++; top_.innerHTML = '<b>Menu ' + n + '</b><button>One</button><button>Two</button><button>Three</button>'; }; const top_ = document.getElementById('top'); const shout = () => { t.innerHTML = '<div>Draft was stored</div>'; setTimeout(() => t.innerHTML = '', 40); }; draw();</script>`,
   mirror: `<title>Mirror</title><header><input aria-label="Search people" id=a></header><main><input aria-label="Search people" id=b><p id=out></p></main><script>const all = [a, b]; all.forEach(x => x.addEventListener('input', () => { if (x === a) { b.value += a.value; a.value = ''; b.focus(); } out.textContent = b.value; }));</script>`,
 };
+pages.kinds = `<title>Kinds</title><table><tr><th>Kind</th><th>Template</th><th></th></tr>${[['Office', 'Annual'], ['Call', 'Call Follow-Up'], ['Follow-Up', 'None']].map(([kind, form]) => `<tr><td>${kind}</td><td>${form}</td><td><button onclick="out.textContent='${kind}';setTimeout(() => out.textContent='', 700)">Edit</button></td></tr>`).join('')}</table><p id=out></p>`;
 export const cases = [
+  ['near takes the row whose cell is exactly that', 'kinds', async ({ act, ok }) => {
+    const reply = await act({ do: 'click', on: { text: 'Edit', role: 'button', near: 'Follow-Up' } }, { do: 'expect', see: 'Follow-Up', role: 'row' }, { do: 'read', on: 'body', as: 'all' }, { do: 'wait', see: { text: 'Follow-Up', css: '#out' }, gone: true });
+    ok('ran', /Plan finished/.test(reply.s) && /\n +Follow-Up\n?/.test(reply.s) && !/means nothing/.test(reply.s), reply.s);
+  }],
   ['a clickable card is one line that starts with its id', 'cards', async ({ first, act, js, ok }) => {
     ok('label', /\[e\d+\] clickable: Family 4 \[e\d+\] button "Edit label"/.test(first.s), first.s);
     ok('card', /\[e\d+\] clickable: Title · About Typography rules · Title style \[e\d+\] button "Hide" \[e\d+\] button \(no name, maybe "star border"\)/.test(first.s), first.s);
