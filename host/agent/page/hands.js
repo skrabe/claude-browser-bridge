@@ -404,7 +404,51 @@
   };
   const idOf = item => T.idFor(item.element, item.role, clip(item.name || '', 200), undefined, controls().filter(other => other.role === item.role && other.name === item.name).length <= 1);
 
+  const standsAt = new Map();
+  const repeatedAmong = node => [...node.parentElement.children].some(other => {
+    if (other === node || other.tagName !== node.tagName) return false;
+    const [one, two] = [node, other].map(each => each.id.replace(/\d+/g, ''));
+    if (one && two && one !== two) return false;
+    return !node.classList.length || !other.classList.length ? node.classList.length === other.classList.length : [...node.classList].some(name => other.classList.contains(name));
+  });
+  const notePlace = (id, element) => {
+    const steps = [];
+    let single = true;
+    for (let node = element; node.parentElement && node !== document.body; node = node.parentElement) {
+      if (node !== element && repeatedAmong(node)) single = false;
+      steps.unshift({ tag: node.tagName, at: [...node.parentElement.children].indexOf(node), of: node.parentElement.childElementCount });
+    }
+    standsAt.set(id, single && document.body.contains(element) ? steps : null);
+  };
+  const prime = ids => {
+    for (const id of ids) {
+      if (!standsAt.has(id)) standsAt.set(id, null);
+      try {
+        alive(id);
+      } catch {}
+    }
+  };
+  const inItsPlace = (id, record) => {
+    const steps = standsAt.get(id);
+    if (!steps || !record.name) return null;
+    let node = document.body;
+    for (const [depth, { tag, at, of }] of steps.entries()) {
+      if (steps.length - depth <= 3 && node.childElementCount !== of) return null;
+      const next = node.children[at];
+      if (next?.tagName !== tag) return null;
+      if (depth < steps.length - 1 && repeatedAmong(next)) return null;
+      node = next;
+    }
+    const item = controls().find(each => each.element === node);
+    if (!item || item.role !== record.role || clean(item.name) !== clean(record.name) || (node.getAttribute('href') || '') !== record.href || T.stoodBeside(node, record)) return null;
+    return [...node.parentElement.children].some(other => other !== node && controls().some(each => each.element === other && each.role === item.role && each.name === item.name)) ? null : node;
+  };
   const alive = id => {
+    const element = seek(id);
+    if (standsAt.has(id)) notePlace(id, element);
+    return element;
+  };
+  const seek = id => {
     try {
       return reader.resolve(id);
     } catch (error) {
@@ -419,9 +463,10 @@
       const same = (/^(row|listitem)$/.test(record.role) ? rowsOf(record.role) : controls()).filter(item => item.role === record.role && !T.stoodBeside(item.element, record) && (record.name ? clean(item.name) === clean(record.name) : T.aroundOf(item.element, '') === record.around) && (item.element.getAttribute('href') || '') === record.href);
       const placed = record.row ? same.filter(item => T.rowContext(item.element, item.name) === record.row) : same.length > 1 || record.twin ? same.filter(item => T.sectionOf(item.element, item.name) === record.section) : same;
       const match = record.twin || placed.length > 1 ? placed.filter(item => record.around && T.aroundOf(item.element, record.name && item.name) === record.around) : placed;
-      if (match.length !== 1) throw error;
-      T.rebind(id, match[0].element);
-      return match[0].element;
+      const found = match.length === 1 ? match[0].element : inItsPlace(id, record);
+      if (!found) throw error;
+      T.rebind(id, found);
+      return found;
     }
   };
 
@@ -3066,7 +3111,7 @@
   };
 
   globalThis.pageHands = {
-    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, noteFilled, emptied, dialogTrouble, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, prime, noteFilled, emptied, dialogTrouble, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 

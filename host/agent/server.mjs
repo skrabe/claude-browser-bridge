@@ -481,7 +481,8 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
         continue;
       }
       if (maybe) return null;
-      throw new Surprise(error.message);
+      const over = target.id && / is gone from the page$/.test(error.message) && !known.get(target.id)?.inside ? await behindDialog() : '';
+      throw new Surprise(over ? `${error.message.replace(/ is gone from the page$/, ' cannot be reached')}${over}` : error.message);
     }
     if ((found.wide || (found.loose && /^(click|upload)$/.test(act))) && learned < 0) {
       learned = awake();
@@ -2378,6 +2379,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   let plain = false;
   let asked = false;
   if (page()) await noteLayers(0);
+  for (const ids of Map.groupBy(new Set([...J(list).matchAll(/"((?:f\d+)?e\d+)"/g)].map(match => match[1]).filter(id => page()?.owns(id))), frameOf).values()) await page().handsOn(ids[0], 'prime', ids).catch(() => {});
   try {
     await steps(list, context);
     head = `Plan finished, ${context.count.done} steps.`;

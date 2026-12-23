@@ -12,6 +12,7 @@ export const pages = {
   rowsettings: `<title>Channels</title><h1>Channels</h1><table>${['Slack', 'Mail', 'Phone'].map(name => `<tr><td>${name}</td><td><button role=switch aria-checked=false aria-label=Enabled onclick="this.setAttribute('aria-checked','true')">.</button></td></tr>`).join('')}</table>`,
   reverts: `<title>Prefs</title><h1>Prefs</h1><label><input type=checkbox id=a> Alerts</label><label>Tone <select id=s><option>Soft<option>Loud</select></label><button onclick="a.checked=false;s.selectedIndex=0">Apply</button><button onclick="out.textContent='ok'">Save</button><button onclick="a.checked=false">Reset</button>${out}`,
   during: dialog({ after: "addEventListener('pointerdown',e=>{if(window.once&&e.target.textContent==='Add tag'){once=false;setTimeout(draw)}},true)" }),
+  bulk: `<title>List</title><h1>List</h1><table>${['Ana', 'Boris', 'Cara'].map(name => `<tr><td><input type=checkbox></td><td>${name}</td></tr>`).join('')}</table><button onclick="document.querySelectorAll('input').forEach(b=>b.checked=false);out.textContent='archived'">Archive</button>${out}`,
   chat: `<title>Chat</title><h1>Chat</h1><div id=log></div><input id=i aria-label=Message><button onclick="out.textContent='menu'">Menu</button>${out}<script>i.onkeydown=e=>{if(e.key==='Enter'){log.innerHTML+='<p>'+i.value+'</p>';i.value=''}}</script>`,
   prefilled: search('CVS Pharmacy #4521', 'f.oninput=draw;f.onfocus=draw'),
   deadsearch: search('', ''),
@@ -24,8 +25,9 @@ export const pages = {
   required: dialog(),
   acknowledge: rows("list[i].state='done';draw()"),
   vanish: rows('list.splice(i,1);draw()'),
-  calendar: `<title>Week</title><header><button onclick="1">‹</button></header><div id=c></div><script>let w=6;const draw=()=>{c.innerHTML='<div><h3>Week '+w+'</h3><button onclick="w--;draw()">‹</button><button onclick="w++;draw()">›</button></div><p>'+(w===3?'Design Review':'nothing')+'</p>'};draw()</script>`,
-  hidden: `<title>Layers</title><style>${float}</style><div id=app></div><script>const draw=open=>{app.innerHTML='<div style="cursor:pointer" onclick="1">Typography</div><button onclick="draw(true)">Rename</button>'+(shown?'<div class=back><div class=box role=dialog aria-modal=true aria-label="Rename layer"><input aria-label=Name><button onclick="draw(false)">Cancel</button></div></div>':'')};draw(false)</script>`,
+  calendar: `<title>Week</title><header id=h></header><aside id=a></aside><main id=c></main><script>let w=6,view='';const draw=()=>{h.innerHTML='<div><button>Important</button><button onclick="view=\\'day\\';draw()">Day</button><button onclick="view=\\'week\\';draw()">Week</button></div><div><span>1-14 of 14</span> <button disabled>‹</button><button disabled>›</button></div>';if(view==='day')a.innerHTML='<div><button>‹</button><h3>Friday 6</h3><button>›</button></div>';a.style.display=view==='day'?'':'none';c.innerHTML=view==='week'?'<div class=week><div class=head><button onclick="w--;draw()">‹</button><h3>Mon '+w+' - Sun '+(w+6)+'</h3><button onclick="w++;draw()">›</button></div><p>'+(w===3?'Design Review':'nothing')+'</p></div>':'<p>Mail</p>'};draw()</script>`,
+  remove: `<title>Cart</title><h1>Cart</h1><div id=box></div>${out}<script>let list=['Tea','Tea','Tea'].map((name,i)=>({name,i}));const draw=()=>{box.innerHTML=list.map(one=>'<div class=line><b>'+one.name+'</b> <button onclick="act('+one.i+')">Remove</button></div>').join('')};const act=i=>{out.textContent+=i+' ';list=list.filter(one=>one.i!==i);draw()};draw()</script>`,
+  hidden: `<title>Layers</title><style>${float}</style><div id=app></div><script>const draw=open=>{app.innerHTML='<div style="cursor:pointer" onclick="1">Typography</div><button onclick="draw(true)">Rename</button>'+(open?'<div class=back><div class=box role=dialog aria-modal=true aria-label="Rename layer"><input aria-label=Name><button onclick="draw(false)">Cancel</button></div></div>':'')};draw(false)</script>`,
   slowroute: routes("await fetch('HOME/climbsteps/slow');show(name)"),
   lateroute: routes("setTimeout(()=>show(name),900)"),
   longroute: routes("await fetch('HOME/climbsteps/slower');show(name)"),
@@ -49,7 +51,7 @@ export const cases = [
   ['a reply says what each control was and became', 'settings', async ({ act, ok }) => {
     const reply = await act({ do: 'check', on: 'Mentions' }, { do: 'click', on: { text: 'Digest', role: 'switch' } }, { do: 'select', on: 'Sound', text: 'Bell' }, { do: 'type', on: 'Weight', text: '900' }, { do: 'click', on: 'Weekly' }, { do: 'select', on: { text: 'numbered', role: 'button' }, text: 'bulleted' }, { do: 'type', on: 'Nickname', text: 'Bo' }, { do: 'click', on: 'Leave' });
     const line = changed(reply);
-    for (const part of ['Mentions off -> on', 'Digest on -> off', 'Sound Chime -> Bell', 'Weight 450 -> 900', 'Frequency Daily -> Weekly', 'List style numbered -> bulleted', 'Nickname Ana -> Bo']) ok(part, line.includes(part), reply.s);
+    for (const part of ['Mentions: off -> on', 'Digest: on -> off', 'Sound: Chime -> Bell', 'Weight: 450 -> 900', 'Frequency: Daily -> Weekly', 'List style: numbered -> bulleted', 'Nickname: Ana -> Bo']) ok(part, line.includes(part), reply.s);
   }],
   ['a typed text the screen shows is not said twice', 'settings', async ({ act, ok }) => {
     const reply = await act({ do: 'type', on: 'Nickname', text: 'Bo' });
@@ -61,11 +63,11 @@ export const cases = [
   }],
   ['a stopped plan says what changed before it', 'settings', async ({ act, ok }) => {
     const reply = await act({ do: 'check', on: 'Mentions' }, { do: 'click', on: 'No such thing', secs: 0.4 });
-    ok('said', stopped(reply) && changed(reply).includes('Mentions off -> on'), reply.s);
+    ok('said', stopped(reply) && changed(reply).includes('Mentions: off -> on'), reply.s);
   }],
   ['controls of the same name are told apart by their row, also inside each', 'rowsettings', async ({ act, ok }) => {
     const reply = await act({ do: 'each', of: ['Slack', 'Phone'], then: [{ do: 'check', on: { role: 'switch', near: '$it' } }] });
-    ok('rows', /Enabled \(Slack\) off -> on/.test(changed(reply)) && /Enabled \(Phone\) off -> on/.test(changed(reply)), reply.s);
+    ok('rows', /Enabled \(Slack\): off -> on/.test(changed(reply)) && /Enabled \(Phone\): off -> on/.test(changed(reply)), reply.s);
   }],
   ['a switch or list the page puts back is told', 'reverts', async ({ act, ok }) => {
     const reply = await act({ do: 'check', on: 'Alerts' }, { do: 'select', on: 'Tone', text: 'Loud' }, { do: 'click', on: 'Apply' });
@@ -75,6 +77,15 @@ export const cases = [
     ok('kept', !/again after/.test(kept.s), kept.s);
     const reset = await act({ do: 'click', on: 'Reset' });
     ok('reset is meant', !/again after/.test(reset.s), reset.s);
+  }],
+  ['a list picked with two clicks is told, a password is not', 'settings', async ({ act, js, ok }) => {
+    await js("nick.type='password'");
+    const reply = await act({ do: 'click', on: { text: 'numbered', role: 'button' } }, { do: 'click', on: { text: 'bulleted', role: 'option' } }, { do: 'type', on: 'Nickname', text: 'geheim1' }, { do: 'click', on: 'Leave' });
+    ok('list', changed(reply) === 'List style: numbered -> bulleted', reply.s);
+  }],
+  ['rows ticked for a common action are no settings that were lost', 'bulk', async ({ act, ok }) => {
+    const reply = await act({ do: 'check', on: { role: 'checkbox', near: 'Ana' } }, { do: 'check', on: { role: 'checkbox', near: 'Boris' } }, { do: 'click', on: 'Archive' });
+    ok('quiet', !stopped(reply) && !/again after|changed:/.test(reply.s), reply.s);
   }],
   ['a sent message is no change of its field and is not typed again', 'chat', async ({ act, js, ok }) => {
     const reply = await act({ do: 'type', on: 'Message', text: 'hi', enter: true }, { do: 'click', on: 'Menu' });
@@ -145,10 +156,17 @@ export const cases = [
     const reply = await act({ do: 'each', of: [ids[0], ids[1]], then: [{ do: 'click', on: '$it' }] });
     ok('never another row', /^Ana (Boris )?$/.test(await js('out.textContent')), (await js('out.textContent')) + reply.s);
   }],
-  ['a button in a redrawn header is found again by its place', 'calendar', async ({ first, act, js, ok }) => {
-    const ids = [...first.s.matchAll(/\[(e\d+)\] button "‹"/g)].map(match => match[1]);
-    const reply = await act({ do: 'repeat', then: [{ do: 'click', on: ids[1] }], until: { see: 'Design Review' }, max: 8 });
-    ok('reached', (await js('w')) === 3 && !stopped(reply), reply.s);
+  ['a button in a redrawn header is found again by its place', 'calendar', async ({ act, js, ok }) => {
+    await act({ do: 'click', on: 'Day' });
+    const shown = await act({ do: 'click', on: 'Week' });
+    const id = /\[(e\d+)\] button "‹"[^\n]*\n[^\n]*Mon 6/.exec(shown.s)?.[1];
+    const reply = await act({ do: 'repeat', then: [{ do: 'click', on: id }], until: { see: 'Design Review' }, max: 8 });
+    ok('reached', !!id && (await js('w')) === 3 && !stopped(reply), shown.s + reply.s);
+  }],
+  ['an id whose twin moved into its place is not pressed', 'remove', async ({ first, act, js, ok }) => {
+    const ids = [...first.s.matchAll(/\[(e\d+)\] button "Remove"/g)].map(match => match[1]);
+    await act({ do: 'click', on: ids[0] }, { do: 'click', on: ids[0] });
+    ok('one press', (await js('out.textContent')) === '0 ', await js('out.textContent'));
   }],
   ['an id behind an open dialog is not called gone', 'hidden', async ({ first, act, ok }) => {
     const id = /\[(e\d+)\] clickable "Typography"/.exec(first.s)[1];
