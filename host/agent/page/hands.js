@@ -495,6 +495,37 @@
       return hit && T.composedContains(element, hit) && clean(element.innerText);
     });
   };
+  const blocksAround = (text, role) => {
+    const found = [];
+    for (const { element } of byVisibleText(text)) {
+      const own = clean(element.innerText).length;
+      for (let node = element, climbs = 0; node?.parentElement && climbs < 8 && !/^(BODY|MAIN|FORM)$/.test(node.tagName); node = node.parentElement, climbs++) {
+        if (clean(node.innerText).length <= own) continue;
+        const box = node.getBoundingClientRect();
+        const alike = [...node.parentElement.children].filter(other => other !== node && other.tagName === node.tagName && other.classList[0] === node.classList[0] && visible(other));
+        if (!alike.some(other => (place => place.top >= box.bottom - 2 || place.bottom <= box.top + 2)(other.getBoundingClientRect()))) continue;
+        if (!found.includes(node)) found.push(node);
+        break;
+      }
+    }
+    return found.map(element => ({ element, role, name: T.rowLabel(element), text: clean(element.innerText), guess: `nothing with "${clip(text, 40)}" is marked as a ${role}, so the smallest repeated block around it was read` }));
+  };
+  const ownWords = element => clean([...element.childNodes].map(node => (node.nodeType === 3 ? node.data : '')).join(' '));
+  const madeAppear = () => {
+    if (!offered?.words) return null;
+    const fresh = world().all.filter(element => !offered.words.has(ownWords(element)) && visible(element));
+    if (!fresh.length) return null;
+    const afloat = element => {
+      for (let node = element; node?.nodeType === 1 && !/^(BODY|HTML)$/.test(node.tagName); node = T.composedParent(node)) if (/absolute|fixed/.test(styleOf(node).position) || node.matches('dialog,[popover]')) return node;
+      return null;
+    };
+    const floating = [...new Set(fresh.map(afloat).filter(Boolean))].filter(box => controls().some(item => T.composedContains(box, item.element)));
+    if (floating.length === 1) return floating[0];
+    let box = fresh[0];
+    while (box && !fresh.every(element => T.composedContains(box, element))) box = T.composedParent(box);
+    const words = fresh.reduce((sum, element) => sum + ownWords(element).length, 0);
+    return box?.nodeType === 1 && !/^(BODY|HTML|MAIN)$/.test(box.tagName) && words * 2 > clean(box.innerText).length && controls().some(item => T.composedContains(box, item.element)) ? box : null;
+  };
   const landmarks = name => {
     const now = world();
     if (name === 'dialog' && now.modal) return [now.modal];
@@ -532,7 +563,7 @@
   let offered = null;
   const opening = id => {
     const element = alive(id);
-    offered = { at: performance.now(), element, opens: element.matches('[aria-haspopup]:not([aria-haspopup=false]),[aria-expanded],[role=combobox]'), known: new Set(world().all.filter(each => each.matches(OPTION) && visible(each))) };
+    offered = { at: performance.now(), element, opens: element.matches('[aria-haspopup]:not([aria-haspopup=false]),[aria-expanded],[role=combobox]'), known: new Set(world().all.filter(each => each.matches(OPTION) && visible(each))), words: new Set(['', ...world().all.filter(each => ownWords(each) && each.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map(ownWords)]), modal: world().modal };
   };
   const justOffered = (list, target) => {
     if (!offered?.opens || target.near || target.in || !list.some(item => LISTED.test(item.role)) || performance.now() - offered.at > 20_000) return list;
@@ -567,7 +598,12 @@
       if (scored.length || !list.length) return tight.map(entry => entry[0]);
       const parts = matchText(world().all.filter(element => element.matches(HEADINGS) && visible(element)), target.near, element => element.innerText).map(underHeading);
       const under = parts.length ? parts : [scopeFor(target.near)];
-      list = list.filter(item => under.some(inside => inside(item.element)));
+      const below = list.filter(item => under.some(inside => inside(item.element)));
+      if (below.length) return below;
+      const icons = controls().filter(item => low(item.name).includes(words) && !low(item.element.innerText).includes(words));
+      const close = icons.length ? score(node => icons.filter(item => T.composedContains(node, item.element)).map(item => item.name).join(' ')) : [];
+      const first = Math.min(...close.map(entry => entry[1].climbs));
+      list = close.filter(entry => entry[1].climbs === first).map(entry => entry[0]);
     }
     return list;
   };
@@ -604,6 +640,15 @@
   };
   const SELECTOR = /^(?:[a-z][\w-]*)?(?:[#.][a-z_][\w-]*|\[[a-z_][\w-]*(?:[~|^$*]?=(?:"[^"]*"|'[^']*'|[\w-]+))?\])/i;
   const tipFor = item => T.tipOf(item.element, item.name || '') || (item.name ? '' : T.hintOf(item.element) || '');
+  const TIPS = ['title', 'data-tooltip', 'data-original-title', 'data-tip', 'data-title'];
+  const withTips = (named, items, wanted) => {
+    const query = plain(wanted);
+    const exact = tier < 3 ? named : [];
+    const tipped = !query ? [] : items.filter(item => TIPS.some(name => plain(item.element.getAttribute(name) || '') === query) && !named.some(other => tier < 3 && (T.composedContains(other.element, item.element) || T.composedContains(item.element, other.element))));
+    if (!tipped.length) return named;
+    if (!exact.length) tier = 1;
+    return [...exact, ...tipped].sort((a, b) => (follows(a.element, b.element) ? -1 : 1));
+  };
   const bySelector = (target, quiet) => {
     let found;
     try {
@@ -631,6 +676,7 @@
   };
   const candidates = target => {
     if (typeof target === 'string') target = /^(f\d+)?e\d+$/.test(target) ? { id: target } : { text: target };
+    if (target.in && isEverywhere(target.in)) target = { ...target, in: undefined };
     if (typeof target.role === 'string' && target.role.includes('|')) {
       let best = null;
       for (const role of target.role.split('|').map(part => part.trim()).filter(Boolean)) {
@@ -683,12 +729,17 @@
       if (target.text != null) {
         const labelled = list.filter(item => [plain(item.name), uncounted(item.name)].includes(plain(target.text)));
         list = labelled.length ? labelled : matchText(list, target.text, item => item.text);
+        if (!list.length && target.reads) list = blocksAround(target.text, target.role);
       }
     } else {
       if (LANDMARKS[target.role]) {
         const found = landmarks(target.role);
         const labelled = target.text == null ? [] : found.filter(element => low(titleOf(element)) === low(target.text));
         const named = target.text == null ? found : labelled.length ? labelled : found.filter(element => low(titleOf(element) + ' ' + element.innerText).includes(low(target.text)));
+        if (!named.length && target.reads && target.text == null && /^(menu|listbox)$/.test(target.role)) {
+          const shown = madeAppear();
+          return shown ? [{ element: shown, role: target.role, name: clip(clean(gatherText(shown, 60)), 80), guess: `nothing here is marked as a ${target.role}, so what the last click made appear was read` }] : [];
+        }
         const outer = target.area && named.find(element => named.every(other => T.composedContains(element, other)));
         return (outer ? [outer] : named).map(element => ({ element, role: target.role, name: clip(titleOf(element) || clean(gatherText(element, 60)), 80) }));
       }
@@ -731,7 +782,16 @@
       if (target.text != null) {
         const kin = item => item.role === target.role || (/^menuitem/.test(target.role) && /^menuitem/.test(item.role));
         const strict = wanted && !target.exact ? matchText(list.filter(item => item.role === target.role), target.text, item => item.name) : [];
+        const pressable = list;
         list = strict.length && tier < 4 ? strict : matchText(list, target.text, item => item.name, target.exact);
+        if (!target.exact && !target.field) {
+          const [named, held] = [list, tier];
+          list = withTips(list, pressable, target.text);
+          if (list !== named && named.length && (target.near || target.in || target.is)) {
+            const beside = narrow([...new Set([...named, ...list])].filter(item => !target.is || states[target.is]?.(item.element)), target);
+            if (!beside.some(item => list.includes(item))) [list, tier] = [named, held];
+          }
+        }
         if (!list.length && !target.exact && T.TEXT_INPUT_ROLES.has(target.role)) list = matchText(all.filter(item => item.role === target.role), target.text, item => T.rowContext(item.element, item.name));
         const ticks = new Set(list.filter(item => T.TOGGLE_ROLES.has(item.role)).map(item => item.element));
         if (ticks.size) list = list.filter(item => item.role !== 'clickable' || !ticks.has(item.element.closest('label')?.control));
@@ -768,7 +828,8 @@
         }
         if (!list.length && !target.exact && !target.field && (!wanted || T.TEXT_INPUT_ROLES.has(target.role))) {
           tier = 4;
-          list = all.filter(item => (wanted ? wanted.includes(item.role) : isField(item)) && low(shownIn(item.element)).includes(low(target.text)));
+          const typed = (target.typed || []).map(id => T.record(id)?.element.deref());
+          list = all.filter(item => (wanted ? wanted.includes(item.role) : isField(item)) && !typed.includes(item.element) && low(shownIn(item.element)).includes(low(target.text)));
         }
         if (target.picky && wanted && tier > 3) list = list.filter(item => item.role === target.role);
         if (!list.length && !target.exact && SELECTOR.test(target.text)) return bySelector({ ...target, css: target.text, text: undefined, role: undefined }, true);
@@ -893,7 +954,24 @@
     const next = [...heading.getRootNode().querySelectorAll(HEADINGS)].find(other => follows(heading, other) && rankOf(other) <= rank && visible(other));
     return element => follows(heading, element) && (!next || !follows(next, element)) && !heading.contains(element);
   };
+  const EVERYWHERE = /^(the )?((whole|entire|full) )?(page|screen|window|document|everywhere|anywhere)$/i;
+  const isEverywhere = where => {
+    const text = typeof where === 'string' ? where : where && !where.role && where.css == null ? where.text : '';
+    if (!EVERYWHERE.test(text || '')) return false;
+    return !world().all.some(element => (element.matches(HEADINGS) ? plain(element.innerText) === plain(text) : element.matches('section,fieldset,form,dialog,[role],[aria-label],[aria-labelledby]') && plain(titleOf(element)) === plain(text)) && visible(element));
+  };
+  const isPlace = where => {
+    if (!where || isEverywhere(where)) return true;
+    const text = typeof where === 'string' ? where : where.role || where.css != null ? '' : where.text;
+    try {
+      if (boxFor(where) || frameIn(where)) return true;
+      return !!text && !LANDMARKS[text] && (byVisibleText(text).length > 0 || controls().some(item => low(placeOf(item)) === low(text)));
+    } catch {
+      return true;
+    }
+  };
   const scopeFor = where => {
+    if (isEverywhere(where)) return () => true;
     const kind = typeof where === 'string' ? where : where?.role && Object.keys(where).length === 1 ? where.role : '';
     if (LANDMARKS[kind] === 'dialog') {
       const all = landmarks('dialog');
@@ -1057,7 +1135,7 @@
     if (target.which != null && found.length) {
       const position = target.which === 'first' ? 0 : target.which === 'last' ? found.length - 1 : target.which - 1;
       const item = found[position];
-      return item ? { n: 1, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
+      return item ? { n: 1, guess: item.guess, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
     }
     const only = found.length === 1 ? found[0] : null;
     return { rank, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
@@ -1066,6 +1144,20 @@
     const words = low(target.text || target.near || '').split(' ').filter(word => word.length > 2 || /\d/.test(word));
     if (!words.length) return [];
     return controls().map(item => [item, words.filter(word => low(item.name + ' ' + tipFor(item)).includes(word)).length]).filter(entry => entry[1]).sort((a, b) => b[1] - a[1]).slice(0, 4).map(entry => describe(entry[0], true));
+  };
+  const closestText = condition => {
+    const wanted = typeof condition === 'string' ? condition : condition.text;
+    const parts = text => [...new Set(low(text).match(/[\p{L}\p{N}]+/gu) || [])];
+    const words = parts(wanted || '');
+    if (words.length < 2 || condition.gone) return [];
+    const said = [...new Set([...pageText().split('\n'), ...controls().map(item => item.name)].map(clean).filter(line => line && line.length < 160))];
+    return said.map(line => [line, words.filter(word => parts(line).includes(word)).length / words.length]).filter(([line, share]) => share >= 0.6 && low(line) !== low(wanted)).sort((a, b) => b[1] - a[1] || a[0].length - b[0].length).slice(0, 2).map(([line]) => line);
+  };
+  const openDialog = () => {
+    const { modal } = world();
+    if (!modal) return null;
+    const buttons = controls().filter(item => /^(button|clickable|link|menuitem)$/.test(item.role) && item.name && T.composedContains(modal, item.element));
+    return { title: dialogTitle(), buttons: buttons.slice(0, 6).map(item => `${clip(item.name, 30)} ${idOf(item)}`), more: Math.max(0, buttons.length - 6) };
   };
   const written = new WeakSet();
   const pageText = () => {
@@ -1094,6 +1186,7 @@
   };
   const sees = condition => {
     if (typeof condition === 'string') condition = { text: condition };
+    if (condition.in && isEverywhere(condition.in)) condition = { ...condition, in: undefined };
         let holds = true;
     if (condition.url) holds = [condition.url, ...alternatives(condition.url)].some(part => location.href.includes(part));
     if (holds && condition.title) holds = [condition.title, ...alternatives(condition.title)].some(title => low(document.title).includes(low(title)));
