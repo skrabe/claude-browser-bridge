@@ -73,7 +73,7 @@ const halted = () => {
   const stop = here().job?.stop;
   if (stop) throw Object.assign(new Surprise(stop), { halted: true });
 };
-const OURS = /^(\s*)(?=(?:Plan finished|Stopped after|Notes: |Read:|Waiting for the user|The user (?:finished|had closed|chose)|Since the last reply|This tool was|An earlier run|The last (?:thing it did|press)|The browser was closed|Everything before it ran|To carry on from here|Answer it with|Answered\.|No dialog is open|Then it showed|Tips an agent|(?:Other r|R)outines (?:that worked|saved|here:)|Developer log|Map of .* not on screen|For your goal:|elsewhere on this site|The page draws these|Appeared (?:and|outside)|Changes on screen|Opened as|Closed t\d|Map, new|\((?:the same|nothing|the dialog is closed|t\d+\)|image:|no screenshot)|t\d+ \())/gm;
+const OURS = /^(\s*)(?=(?:Plan finished|Stopped after|Notes: |Read:|Waiting for the user|The user (?:finished|had closed|chose)|Since the last reply|This tool was|An earlier run|The last (?:thing it did|press)|The browser was closed|Everything before it ran|To carry on from here|Answer it with|Answered\.|No dialog is open|Then it showed|Tips an agent|(?:Other r|R)outines (?:that worked|saved|here:)|Developer log|Map of .* not on screen|For your goal:|elsewhere on this site|The page draws these|Appeared (?:and|outside)|Changes on screen|What changed on screen|Opened as|Closed t\d|Map, new|\((?:the same|nothing|what the read|the screen shows|text printed|step \d+ opened|(?:the|a) (?:dialog|menu|list|popover)\b|t\d+\)|image:|no screenshot)|t\d+ \())/gm;
 const theirs = text => String(text ?? '').replace(OURS, '$1page text: ');
 const oneLine = text => unmarked(text).replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 300);
 const page = () => pages.get(here().tab);
@@ -224,22 +224,24 @@ const framesLoaded = async none => {
   }
   return waited;
 };
-const picture = async ({ full, see, touched, context } = {}) => {
+const picture = async ({ full, see, touched, context, ...reply } = {}) => {
   await popupOver(context);
   await page().settleHome();
   const filled = await page().ready();
   await spinnerGone();
   await page().settle(80, 1000, true);
   await stillness();
-  let screen = await page().readPage({ full: !!full });
-  if (screen.mode === 'full' && (await framesLoaded(!screen.framed && page().alone()))) screen = await page().readPage({ full: true });
+  const { since, given, shown, busy: active } = reply;
+  let screen = await page().readPage({ reply: true, full: !!full, since, given, shown, busy: active });
+  if (screen.mode === 'full' && (await framesLoaded(!screen.framed && page().alone()))) screen = await page().readPage({ reply: true, full: true, given });
   let check = await page().botCheck().catch(() => null);
   if (check && !check.passed && !check.box && (check.gate || !awaited.has(check.url))) {
     awaited.add(check.url);
     check = await checkSettled(check.empty ? 4 : 8).catch(() => null);
     await page().settle(80, 1000);
-    screen = await page().readPage({ full: true });
+    screen = await page().readPage({ reply: true, full: true, given });
   }
+  for (const [id, entry] of [...known]) if (entry.inside !== undefined && Object.keys(entry.peers).length && entry.inside !== screen.inDialog && !screen.ids[id] && page().owns(id)) known.set(id, { ...entry, row: undefined, peers: {} });
   for (const [id, entry] of Object.entries(screen.ids)) known.set(id, { ...entry, peers: screen.ids });
   let image = null;
   let unseen = '';
@@ -254,6 +256,7 @@ const picture = async ({ full, see, touched, context } = {}) => {
   }
   const behind = await page().hands('newBehind').catch(() => []);
   screen.seen = see;
+  screen.since = since;
   return { screen, image, blind, behind, check, unseen, blank: !filled };
 };
 const told = bounded(new Set(), 200);
@@ -304,7 +307,10 @@ const show = async ({ screen, image, blind, behind = [], check, unseen, blank },
     screen.url === 'about:blank' && !screen.text ? '(an empty tab)' : blank && !check ? '(the page is still blank after 6 s: it may still be loading, or refuses this browser)' : '',
     screen.outside?.length ? 'The page draws these outside the window, where a mouse cannot reach them; a click on them is done by script:\n' + screen.outside.join('\n') : '',
     screen.vanished.length ? 'Appeared and already gone: ' + screen.vanished.map(each => `"${each}"`).join(', ') : '',
-    screen.mode === 'delta' ? 'Changes on screen (+ new, ~ changed, - gone, > moved):' : '',
+    screen.layers.join('\n'),
+    screen.rest ? `(what ${screen.since} cut off)\n${theirs(screen.rest)}` : '',
+    screen.spared ? '(text printed under Read is left out here; … stands for it inside a line)' : '',
+    screen.mode !== 'delta' ? '' : screen.text ? `Changes on screen${screen.since ? ` since ${screen.since}` : ''} (+ new, ~ changed, - gone, > moved):` : 'What changed on screen is all in the text under Read.',
     screen.mode === 'same' ? screen.text : screen.mode === 'delta' && screen.text.startsWith('(the dialog is closed') ? screen.text.replace(/\n[\s\S]*/, rest => theirs(rest)) : theirs(screen.text),
     behind.length ? 'Appeared outside the dialog (if it covers them, click with force:true):\n' + behind.join('\n') : '',
     image && screen.seen && page().shrunk() < 1 ? `(the picture shows the page at ${page().shrunk().toFixed(2)} of its size: divide its pixels by that for at)` : '',
@@ -568,7 +574,7 @@ const fitted = notes => {
     return length > share;
   });
   const cut = each => (String(each).length > share ? `${String(each).slice(0, share)} (cut here: the whole reply is limited, ${String(each).length - share} more characters. Read this one alone, or a smaller part of it)` : each);
-  return Object.fromEntries(Object.entries(notes).map(([key, value]) => [key, Array.isArray(value) ? value.map(cut) : cut(value)]));
+  return Object.fromEntries(Object.entries(notes).map(([key, value]) => [labelOf(notes, key), Array.isArray(value) ? value.map(cut) : cut(value)]));
 };
 const toldDownloads = bounded(new Set(), 500);
 const toldFiles = bounded(new Set(), 500);
@@ -654,17 +660,43 @@ const newProblems = async (before, context) => {
   if (FILLS.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + unmarked(now.join('; ')));
   throw new Surprise('the page reported a problem: ' + unmarked(now.join('; ')));
 };
-const note = (context, key, value) => {
-  if (context.looping) (context.notes[key] = [].concat(context.notes[key] ?? [])).push(value);
-  else {
-    if (key in context.notes && context.notes[key] !== value) context.notes[`${key} (before step ${context.count.done + 1})`] = context.notes[key];
-    context.notes[key] = value;
+const notedAt = new WeakMap();
+const stepsIn = numbers => {
+  const runs = [];
+  for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
+    if (runs.at(-1)?.[1] === number - 1) runs.at(-1)[1] = number;
+    else runs.push([number, number]);
   }
+  return `step${runs.length > 1 || runs[0][0] !== runs[0][1] ? 's' : ''} ${runs.map(([from, to]) => (from === to ? from : `${from}-${to}`)).join(', ')}`;
+};
+const note = (context, key, value) => {
+  const { notes, number } = context;
+  if (/^step \d+$/.test(key) && number) key = `step ${number}`;
+  if (!context.mute && typeof value === 'string') context.lately?.push(value);
+  if (context.looping) return void (notes[key] = [].concat(notes[key] ?? [])).push(value);
+  if (!notedAt.has(notes)) notedAt.set(notes, new Map());
+  const at = notedAt.get(notes);
+  if (key in notes && notes[key] === value) return void at.set(key, [...(at.get(key) || []), number]);
+  if (key in notes) {
+    const before = Object.entries(notes);
+    for (const [name, old] of before) {
+      delete notes[name];
+      notes[name === key ? `${key} (${stepsIn(at.get(key) || [0])})` : name] = old;
+    }
+    at.set('again ' + key, true);
+  }
+  at.set(key, [number]);
+  notes[key] = value;
+};
+const labelOf = (notes, key) => {
+  const at = notedAt.get(notes);
+  const numbers = at?.get(key) || [];
+  return at?.has('again ' + key) ? `${key} (${stepsIn(numbers)})` : numbers.length > 1 ? `${key} (the same in ${stepsIn(numbers)})` : key;
 };
 const recordSent = (context, sent) => {
   for (const { text, status, failed, own } of sent) {
     const line = `${text} ${status || (failed ? '(connection broke)' : '(no answer yet)')}${own && status >= 400 ? ' (a request the page makes by itself, so the plan went on)' : ''}`;
-    context.sent.set(line, (context.sent.get(line) || 0) + 1);
+    context.sent.set(line, [...(context.sent.get(line) || []), context.number]);
   }
 };
 
@@ -2019,6 +2051,16 @@ const handUp = (inner, marks = []) => {
 };
 const forWhom = (marks = []) => marks.map(({ name, at, total }) => `for ${J(name)} (${at} of ${total}; resume:"skip" leaves it out): `).join('');
 const sameItem = (step, marks) => marks.every((item, index) => step.item?.[index]?.key === item.key);
+const noteLayers = async number => page()?.run(`pageReader.noteLayers(${number})`).catch(() => {});
+const standing = async () => ({ url: await page().url().catch(() => ''), text: await page().hands('screenText').catch(() => ''), at: awake(), cursor: await page().cursor().catch(() => 0), doc: page().doc() });
+const IN_PAGE = '(() => { const name = decodeURIComponent(location.hash.slice(1)); return location.href.includes(":~:") || (!!name && !!(document.getElementById(name) || document.getElementsByName(name)[0])); })()';
+const stillThere = async (before, context) => {
+  const now = await page().url().catch(() => before.url);
+  if (now === before.url || page().doc() !== before.doc || !before.text || (await page().run(IN_PAGE).catch(() => true))) return;
+  if (await answersLate(async () => (await page().hands('screenText')) !== before.text, before, 1100)) return;
+  if (!(await page().hands('busyWith').catch(() => ''))) context.log.push('the address changed, but the page still shows the same as before it; if it should not, use reload');
+};
+const isBare = step => step.do === 'read' && step.on == null && step.in == null && !step.links && !step.max;
 const steps = async (list, whole) => {
   if (whole.top && page()?.notes.kept.size) await thrownAway(null, whole).catch(() => {});
   for (let index = 0; index < list.length; index++) {
@@ -2026,6 +2068,10 @@ const steps = async (list, whole) => {
     let step = list[index];
     const { item } = step;
     const context = forItem(whole, item);
+    const number = context.top ? index + 1 : context.number;
+    if (context.top) context.bounds.push([context.log.length, number]);
+    const logged = context.log.length;
+    if (!/^(read|wait|expect|if|first_of|each|repeat)$/.test(step.do)) context.lately.length = 0;
     try {
       halted();
       if (!step.routine && !step.ready && /\{\{/.test(J(step))) step = { ...insert(step, context), ready: true, item };
@@ -2034,7 +2080,7 @@ const steps = async (list, whole) => {
       error.message = forWhom(item) + error.message;
       throw error;
     }
-    const inner = { ...context, top: false, left: list.length - index - 1, next: list[index + 1], routine: step.routine };
+    const inner = { ...context, top: false, left: list.length - index - 1, next: list[index + 1], routine: step.routine, number };
     const home = here().tab;
     const before = page()?.doc();
     if (dev.active(page()) && /^(click|type|select|check|press|goto|back|upload|drag|hover|form|js|script|reload|device|tab)$/.test(step.do)) context.marks.push({ sequence: await dev.mark(page()), name: trailOf(step) });
@@ -2053,7 +2099,10 @@ const steps = async (list, whole) => {
       await stillThatDay(step.do);
       const stale = page() && CHANGES.test(step.do) ? await beforeReads(step, list.slice(index + 1)) : undefined;
       const last = context.top && index === list.length - 1 && page() && CHANGES.test(step.do) && !step.enter ? { at: awake(), cursor: await page().cursor(), text: await page().hands('screenText').catch(() => null) } : null;
+      if (stale) stale.kind += ` in step ${number}`;
       if (stale !== undefined) page().notes.stale = stale;
+      if (step.double && page()) page().notes.opener = null;
+      const left = step.do === 'goto' && page() ? await standing() : null;
       for (;;) {
         page()?.startStep();
         try {
@@ -2079,6 +2128,10 @@ const steps = async (list, whole) => {
           }
         }
       }
+      if (left) await stillThere(left, inner);
+      if (stale && context.log.slice(logged).some(line => line.startsWith('skipped:'))) page().notes.stale = null;
+      if (!context.mute && (CHANGES.test(step.do) || step.do === 'hover')) await noteLayers(here().tab === home && before === page()?.doc() ? number : 0);
+      if (isBare(step) && !context.mute) context.count.bare = { step: number, tab: here().tab, cut: /^([^]*)\n\(cut here: \d+ of [^\n]*$/.exec(context.lately.at(-1) || '')?.[1].length };
       if (inner.rowOf) await page().handsOn(inner.rowOf, 'settleRow').catch(() => {});
       if (step.do !== 'hover') await putBack();
       if (last?.text != null && here().tab === home && before === page()?.doc()) {
@@ -2244,11 +2297,12 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   if (!list.length) throw new Error('give steps, a routine or resume');
   if (!paused.get(here().tab)?.doubt) paused.delete(here().tab);
   if (lesson) lesson.calls++;
-  const context = { top: true, touched: new Set(), typed: carried.typed || new Set(), per: carried.per || {}, watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
+  const context = { top: true, touched: new Set(), typed: carried.typed || new Set(), per: carried.per || {}, watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], bounds: [], lately: [], images: [], again, values, blanks };
   here().marks = context.marks;
   let head;
   let plain = false;
   let asked = false;
+  if (page()) await noteLayers(0);
   try {
     await steps(list, context);
     head = `Plan finished, ${context.count.done} steps.`;
@@ -2273,14 +2327,15 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
     asked = BOX.test(error.message);
     if (asked) head += '\nAnswer it with the dialog tool.';
   }
+  context.bounds.push([context.log.length, 0]);
   const { begun: files } = page() ? await link.call('begunDownloads', { tabId: page().tabId }).catch(() => ({ begun: [] })) : { begun: [] };
   context.log.push(...(await landed(files)));
-  if (context.sent.size && !dev.active(page())) context.log.push('sent: ' + [...context.sent].map(([line, count]) => line + (count > 1 ? ` x${count}` : '')).join(', '));
-  if (context.log.length) head += '\nNotes: ' + unmarked(context.log.join('; '));
+  if (context.sent.size && !dev.active(page())) context.log.push('sent: ' + [...context.sent].map(([line, numbers]) => line + (numbers.length > 1 ? ` x${numbers.length}` : '') + (list.length > 1 ? ` (${stepsIn(numbers)})` : '')).join(', '));
+  if (context.log.length) head += '\nNotes: ' + unmarked(signed(context, list.length > 1).join('; '));
   if (Object.keys(context.notes).length) head += '\nRead:\n' + Object.entries(fitted(context.notes)).map(([key, value]) => `- ${key}: ${Array.isArray(value) ? '\n' + value.map(each => '   * ' + inset(each, '     ')).join('\n') : inset(value === '' ? '(empty)' : value, '  ')}`).join('\n');
   if (plain || asked || !page()) return [{ type: 'text', text: head }, ...context.images];
   try {
-    const content = [...(await show(await picture({ see: see || context.touched.has('pdf'), touched: context.touched }), head)), ...context.images];
+    const content = [...(await show(await picture({ see: see || context.touched.has('pdf'), touched: context.touched, ...sinceLast(context) }), head)), ...context.images];
     const { url } = view();
     return (await page().url().catch(() => url)) === url ? withMap(content, freshMatches()) : withMap(content, await survey());
   } catch (error) {
@@ -2289,6 +2344,20 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   }
 };
 
+const signed = ({ log, bounds }, several) => {
+  let last = 0;
+  return log.map((line, index) => {
+    const number = several ? bounds.findLast(([from]) => from <= index)?.[1] || 0 : 0;
+    const fresh = number && number !== last;
+    last = number;
+    return fresh ? `step ${number}: ${line}` : line;
+  });
+};
+const sinceLast = context => {
+  const bare = context.count.bare?.tab === here().tab ? context.count.bare : null;
+  const given = context.lately.join('\n');
+  return { shown: bare?.cut, since: bare ? `the read in step ${bare.step}` : undefined, given: given && given.length < REPLY_ROOM ? given : undefined, busy: context.count.done > 1 || context.sent.size > 0 };
+};
 const finish = ({ content, error }) => {
   if (error) throw error;
   return content;

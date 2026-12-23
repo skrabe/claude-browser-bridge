@@ -44,6 +44,10 @@
     lastPlace: '',
     lastTail: [],
     pending: null,
+    told: '',
+    modal: null,
+    layers: new Map(),
+    pressed: null,
   };
 
   const FORGED_ID = /[[［【⟦〔]\s*((?:f\d+)?e\d+)\s*[\]］】⟧〕]/gi;
@@ -617,7 +621,7 @@
       if (!headings) cache.headings.set(node, (headings = [...node.children].filter(child => /^H[1-6]$/.test(child.tagName))));
       const nearest = headings.length > 1 && headings.filter(child => child.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
       const { text, element: lead } = nearest ? { text: gatherText(nearest, 60).replace(/[\s(]*\d+\)?$/, ''), element: nearest } : headOf(node);
-      if (text && !lead.contains(element) && text !== name && text !== clip(name, 60)) return text;
+      if (text && lead.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING && !lead.contains(element) && text !== name && text !== clip(name, 60)) return text;
     }
     return '';
   };
@@ -1233,7 +1237,7 @@
 
     const gatherLong = element => element.textContent.length > LIMITS.name && gatherText(element, LIMITS.name + 40).length > LIMITS.name + 20;
 
-    const modal = openModal(viewport);
+    const modal = options.behind ? null : openModal(viewport);
     const root = modal || document.body || document.documentElement;
     const start = { depth: 0, clip: view, clipAbsolute: view, clipFixed: view, opacity: 1, ghost: false, pointer: false, inside: null, silent: false, block: root, row: null, offset: { x: 0, y: 0 } };
     walk(root, start);
@@ -1294,7 +1298,8 @@
     for (let node = element; node && node.nodeType === 1; node = composedParent(node)) if (/absolute|fixed/.test(styleOf(node).position)) return false;
     return true;
   };
-  const openModal = viewport => {
+  const openModal = viewport => (store.modal = coveringModal(viewport));
+  const coveringModal = viewport => {
     const candidates = [...document.querySelectorAll('dialog[open],[aria-modal=true]')].filter(element => element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && areaOf(intersect(reachBox(element), viewport)) > 400);
     for (const element of candidates.reverse()) {
       if (element.matches(':modal')) return element;
@@ -1554,8 +1559,13 @@
     }
     return '';
   };
-  const signatureOf = record => [record.role, record.name, record.href, record.row, record.section].join('\u0001');
-  const looseSignature = record => (record.attribute ? ['~', record.role, record.attribute, record.row].join('\u0001') : '');
+  const signatureOf = record => [record.role, record.name, record.href, record.row, record.section, record.inside].join('\u0001');
+  const looseSignature = record => (record.attribute ? ['~', record.role, record.attribute, record.row, record.inside].join('\u0001') : '');
+  const DIALOG = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
+  const isInside = element => {
+    for (let node = element; node; node = composedParent(node)) if (node === store.modal || node.matches?.(DIALOG)) return true;
+    return false;
+  };
   const index = record => {
     for (const signature of [signatureOf(record), looseSignature(record)]) {
       if (!signature) continue;
@@ -1663,9 +1673,14 @@
     if (lostTwin(record.role, name, rowContext(element, name), record.seen)) return true;
     return [...element.getRootNode().querySelectorAll(element.tagName)].some(other => other !== element && roleOf(other) === roleOf(element) && nameOf(other, record.role) === record.name && rowContext(other, record.name) === record.row && (!store.byElement.has(other) || store.byElement.get(other).name !== record.name));
   };
-  const readAgain = () => {
+  const readAgain = lost => {
     store.reads++;
-    assignIds(settleReach(scan({})).kept);
+    const result = scan({});
+    assignIds(settleReach(result).kept);
+    if (!result.modal || !lost || !isOrphan(lost)) return;
+    const whole = scan({ behind: true });
+    settleReach(whole);
+    assignIds(whole.entries.filter(entry => !entry.dropped || entry.blocker));
   };
   const assignIds = (entries, partial) => {
     const fresh = [];
@@ -1686,7 +1701,7 @@
       const row = entry.role === 'draggable' ? '' : rowContext(element, name);
       entry.row = row;
       entry.section = row || entry.plain ? '' : sectionOf(element, name);
-      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null };
+      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, inside: isInside(element) };
       const known = store.byElement.get(element);
       if (known) {
         const onlyOne = FIELD_ROLES.has(entry.role) && !partial && !!name && known.name === name && same.get(entry.role + name) === 1;
@@ -1721,7 +1736,7 @@
         for (const record of store.records.values()) if (record.spot && isOrphan(record)) lost.set(record.role + record.spot.steps + record.spot.kind, record);
       }
       const record = lost.get(facts.role + facts.spot.steps + facts.spot.kind);
-      return record && isOrphan(record) && (facts.role === 'scroll' ? record.name === facts.name : record.around === facts.around) ? record : null;
+      return record && isOrphan(record) && record.inside === facts.inside && (facts.role === 'scroll' ? record.name === facts.name : record.around === facts.around) ? record : null;
     };
     for (const entry of fresh) {
       const exact = signatureOf(entry.facts);
@@ -1948,7 +1963,7 @@
     }
     return after.map((line, position) => position).filter(position => !kept.has(position));
   };
-  const diffLines = (before, after, scrolled) => {
+  const diffLines = (before, after, scrolled, shorter) => {
     const old = countTexts(before);
     const now = countTexts(after);
     const take = (counts, key) => {
@@ -1992,6 +2007,10 @@
         continue;
       }
       added++;
+      if (shorter?.get(line) === null) {
+        previousKept = text;
+        continue;
+      }
       const part = partly(line);
       if (previousKept !== null && part !== '') out.push('@ after ' + clip(previousKept, 70));
       previousKept = null;
@@ -2005,7 +2024,7 @@
       }
       const changed = line.id && oldIds.has(line.id);
       if (changed) changedIds.add(line.id);
-      out.push((changed ? '~ ' : '+ ') + text);
+      out.push((changed ? '~ ' : '+ ') + (shorter?.get(line).trim() ?? text));
     }
     const gone = removed.filter(line => !line.id || !changedIds.has(line.id));
     if (scrolled && gone.length) out.push(`-- ${gone.length} earlier lines scrolled out of view`);
@@ -2065,10 +2084,125 @@
 
   const takeVanished = lines => {
     const squash = text => text.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
-    const present = squash(document.body?.innerText || '') + squash(lines.map(line => line.text).join(''));
-    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)));
+    const wordsOf = text => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const shown = [document.body?.innerText || '', ...lines.map(line => line.text)].join('\n');
+    const present = squash(shown);
+    const all = wordsOf(shown);
+    const stands = text => {
+      const wanted = wordsOf(text).slice(0, 12);
+      return wanted.length > 2 && all.some((word, start) => {
+        if (word !== wanted[0]) return false;
+        let at = start;
+        return wanted.slice(1).every(next => {
+          const step = all.slice(at + 1, at + 5).indexOf(next);
+          at += step + 1;
+          return step >= 0;
+        });
+      });
+    };
+    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
     store.journal = [];
     return [...new Set(vanished)].slice(-6).map(text => clip(text, 140));
+  };
+
+  const SPARED = 300;
+  const spoken = text => text.replace(/<[^<>\s]*>/g, ' ').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const withoutGiven = (lines, given) => {
+    const all = ` ${spoken(given)} `;
+    let at = 0;
+    const isGiven = text => {
+      const wanted = spoken(text.replace(/^img "/, ''));
+      if (!wanted) return false;
+      let found = all.indexOf(` ${wanted} `, at);
+      if ((found < 0 || found - at > 80) && wanted.length < 24) return false;
+      if (found < 0) found = all.indexOf(` ${wanted} `);
+      if (found < 0) return false;
+      at = found + wanted.length + 1;
+      return true;
+    };
+    const items = lines.map(line => {
+      const indent = line.text.length - line.text.trimStart().length;
+      const heading = /^#+ /.test(line.text.trim());
+      const pieces = line.pieces || [line.text.trim()];
+      const holds = pieces.some(piece => /\[(f\d+)?e\d+\]/.test(piece));
+      if (line.structure) return { line, indent, group: !holds, text: line.text };
+      if (!holds) return { line, indent, heading, group: heading && isGiven(line.text), text: heading || !isGiven(line.pieces ? pieces.join(' ') : line.text) ? line.text : null };
+      const left = [];
+      pieces.forEach((piece, position) => {
+        const control = /^\[(?:f\d+)?e\d+\]/.test(piece);
+        const known = isGiven(control ? /"([^"]*)"/.exec(piece)?.[1] || '' : piece);
+        if (control || !position || !known) left.push(piece);
+        else if (left.at(-1) !== '…') left.push('…');
+      });
+      return { line, indent, text: left.includes('…') ? ' '.repeat(indent) + left.join(' ') : line.text };
+    });
+    for (let position = items.length - 1; position >= 0; position--) {
+      const { group, heading, indent } = items[position];
+      if (!group) continue;
+      let used = false;
+      let held = heading;
+      for (let next = position + 1; next < items.length && !used; next++) {
+        const other = items[next];
+        if (heading ? other.indent < indent || (other.heading && other.indent <= indent) : other.indent <= indent) break;
+        held = true;
+        used = other.text !== null;
+      }
+      if (held && !used) items[position].text = null;
+    }
+    return new Map(items.map(({ line, text }) => [line, text]));
+  };
+
+  const LAYER = 'dialog[open],[aria-modal=true],[role=dialog],[role=alertdialog],[role=menu],[role=listbox]';
+  const layerKind = element => {
+    const role = explicitRole(element);
+    return role === 'menu' ? 'menu' : role === 'listbox' ? 'list' : element === store.modal || element.matches(DIALOG) ? 'dialog' : 'popover';
+  };
+  const layerTitle = element => {
+    const heading = [...element.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')].find(each => each.checkVisibility({ visibilityProperty: true }) && clean(each.innerText));
+    return clean(textOfIds(element, 'aria-labelledby') || element.getAttribute('aria-label') || heading?.innerText);
+  };
+  const isLayerShown = element => element.isConnected && element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && areaOf(intersect(reachBox(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) > 400;
+  const floats = element => {
+    if (element.matches(':modal,:popover-open')) return true;
+    for (let node = element, climbs = 0; node && node !== document.body && climbs < 5; node = composedParent(node), climbs++) if (/fixed|absolute/.test(styleOf(node).position)) return true;
+    return false;
+  };
+  const layersBeside = element => {
+    const box = reachBox(element);
+    const [across, down] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+    return new Set([[box.left + 4, box.bottom + 14], [across, box.bottom + 14], [box.right - 4, box.bottom + 14], [box.left + 4, box.top - 14], [across, box.top - 14], [box.right + 14, down], [box.left - 14, down]].map(point => topLayer(...point)).filter(layer => layer && !composedContains(layer, element)));
+  };
+  addEventListener('pointerdown', event => {
+    const target = event.composedPath()[0];
+    store.pressed = target?.nodeType === 1 ? { element: target, beside: layersBeside(target) } : null;
+  }, true);
+  const noteLayers = step => {
+    const modal = openModal({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    const shown = new Set([...document.querySelectorAll(LAYER)].filter(element => isLayerShown(element) && floats(element)));
+    if (modal) shown.add(modal);
+    if (step && store.pressed?.element.isConnected) for (const layer of layersBeside(store.pressed.element)) {
+      if (!store.pressed.beside.has(layer) && ![...shown].some(other => composedContains(layer, other) || composedContains(other, layer)) && areaOf(boxOf(layer)) < 0.7 * innerWidth * innerHeight && layer.querySelector(CONTROL_SELECTOR) && layerTitle(layer)) shown.add(layer);
+    }
+    const label = element => `${layerKind(element)}|${layerTitle(element)}`;
+    const known = store.layers;
+    const lost = new Map([...known].filter(([element]) => !element.isConnected).map(([, each]) => [each.label, each.step]));
+    store.layers = new Map([...known].filter(([element, each]) => !shown.has(element) && each.label.startsWith('popover|') && isLayerShown(element)));
+    for (const element of shown) {
+      const name = label(element);
+      store.layers.set(element, known.get(element) || { label: name, step: lost.get(name) ?? step });
+    }
+  };
+  const layerLines = (modal, reply) => {
+    const named = element => {
+      const title = layerTitle(element);
+      return title ? `the ${layerKind(element)} ${quote(title, 80)}` : `a ${layerKind(element)}`;
+    };
+    const out = [];
+    for (const [element, each] of store.layers) if (each.step && element !== modal && isLayerShown(element)) out.push(`(step ${each.step} opened ${named(element)})`);
+    const step = modal && store.layers.get(modal)?.step;
+    if (modal) out.unshift(`(${step ? `step ${step} opened ${named(modal)}` : `${named(modal)} is open`}; the page behind it cannot be used until it closes)`);
+    if (reply) for (const each of store.layers.values()) each.step = 0;
+    return out;
   };
 
   const read = (options = {}) => {
@@ -2097,7 +2231,6 @@
       for (const text of inner || []) all.push({ text: indent + text, id: /\[((?:f\d+)?e\d+)\]/.exec(text)?.[1] });
     }
     if (options.linesOnly) return { lines: all.map(line => line.text), ids: idMap(entries), ms: performance.now() - started };
-    if (modal) all.unshift({ text: '(a dialog or menu is open; the page behind it cannot be used until it closes)' });
     const outside = takeOutside();
     const vanished = takeVanished(all);
     const scroll = scrollY;
@@ -2108,8 +2241,12 @@
     store.lastPlace = place;
     let mode = 'full';
     let body = all.map(line => line.text).concat(tail);
+    let short = null;
+    const shorter = options.given && withoutGiven(all, options.given);
+    const scrolled = Math.abs(scroll - store.lastScroll) > 4;
+    if (shorter) short = all.map(line => shorter.get(line)).filter(text => text !== null).concat(tail);
     if (before && !options.full && !options.whole) {
-      const { out, added, removed } = diffLines(before, all, Math.abs(scroll - store.lastScroll) > 4);
+      const { out, added, removed } = diffLines(before, all, scrolled);
       if (!added && !removed) {
         mode = 'same';
         const redrawn = !back && [...store.restyled].flatMap(element => [element, element.parentElement]).some(element => {
@@ -2118,24 +2255,32 @@
           const box = intersect(boxOf(element), { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
           return widthOf(box) * heightOf(box) > 2500;
         });
-        body = [back ? '(the dialog is closed; the page is as it was before)' : redrawn ? '(no text or control on screen changed, but something moved or was redrawn; see:true shows it)' : '(nothing on screen changed)'];
+        body = [back ? '(the dialog is closed; the page is as it was before)' : redrawn ? '(no text or control on screen changed, but something moved or was redrawn; see:true shows it)' : options.since ? `(nothing on screen changed since ${options.since})` : options.busy ? '(the screen shows the same as in the last reply)' : '(nothing on screen changed)'];
+        short = null;
       } else if (out.join('\n').length < body.join('\n').length * 0.85) {
         mode = 'delta';
-        body = (back ? ['(the dialog is closed; changes against the page before it opened)'] : []).concat(out, tail.filter(line => !store.lastTail.includes(line)));
+        const whole = lines => (back ? ['(the dialog is closed; changes against the page before it opened)'] : []).concat(lines, tail.filter(line => !store.lastTail.includes(line)));
+        body = whole(out);
+        if (shorter) short = whole(diffLines(before, all, scrolled, shorter).out);
       }
     }
+    const spared = !!short && body.join('\n').length - short.join('\n').length >= SPARED;
+    if (spared) body = short;
+    const layers = layerLines(modal && store.modal, options.reply);
+    if (!options.reply) store.told = (body = layers.concat(body)).join('\n');
+    const rest = options.shown && store.told.slice(store.told.lastIndexOf('\n', options.shown) + 1);
     store.restyled.clear();
     store.lastLines = all;
     store.lastTail = tail;
     store.lastScroll = scroll;
     store.seen[place] = { lines: all, path: location.origin + location.pathname };
-    return { url: clip(location.href, 400).replace(FORGED_ID, '($1)'), title: clean(document.title), mode, text: body.join('\n'), vanished, outside, ids: idMap(entries), ms: performance.now() - started };
+    return { url: clip(location.href, 400).replace(FORGED_ID, '($1)'), title: clean(document.title), mode, text: body.join('\n'), rest, spared, layers, inDialog: modal, vanished, outside, ids: idMap(entries), ms: performance.now() - started };
   };
   const idMap = entries => {
     const map = {};
     for (const entry of entries) {
       const point = entry.point;
-      map[entry.record.id] = { area: /^(canvas|map|drawing)$/.test(entry.role) ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, blind: (entry.role === 'canvas' || entry.role === 'map' || (!entry.name && !entry.container && !entry.plain && !hintOf(entry.element))) && point ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, role: entry.role, name: clip(entry.name, 200), row: entry.row || undefined, section: entry.section || undefined, x: point ? Math.round(point[0]) : undefined, y: point ? Math.round(point[1]) : undefined, covered: entry.blocker !== undefined || undefined };
+      map[entry.record.id] = { area: /^(canvas|map|drawing)$/.test(entry.role) ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, blind: (entry.role === 'canvas' || entry.role === 'map' || (!entry.name && !entry.container && !entry.plain && !hintOf(entry.element))) && point ? { left: entry.visible.left, top: entry.visible.top, width: widthOf(entry.visible), height: heightOf(entry.visible) } : undefined, role: entry.role, name: clip(entry.name, 200), row: entry.row || undefined, section: entry.section || undefined, inside: entry.record.inside, x: point ? Math.round(point[0]) : undefined, y: point ? Math.round(point[1]) : undefined, covered: entry.blocker !== undefined || undefined };
     }
     return map;
   };
@@ -2154,7 +2299,7 @@
     const label = `${id} (${record.role} ${quote(record.name, 50)})`;
     if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
     if (!element?.isConnected) {
-      readAgain();
+      readAgain(record);
       if (record.replacedBy) throw new Error(`${label} now belongs to ${quote(record.replacedBy.row, 50)}; read the page again`);
       element = record.element.deref();
       if (!element?.isConnected) throw new Error(`${label} is gone from the page`);
@@ -2334,6 +2479,7 @@
       store.nextId = Math.max(store.nextId, number);
     },
     mutations: () => store.mutations,
+    noteLayers,
     forgetVanished: () => {
       store.journal = [];
     },
@@ -2421,6 +2567,7 @@
       },
       rebind: (id, element) => {
         const record = store.records.get(id);
+        if (record.inside !== isInside(element)) throw new Error(`${id} (${record.role} ${quote(record.name, 50)}) is gone from the page`);
         unindex(record);
         record.element = new WeakRef(element);
         record.target = undefined;
