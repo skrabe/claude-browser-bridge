@@ -526,7 +526,7 @@
     const tiers = [
       text => low(text) === low(wanted),
       text => plain(text) === query,
-      text => uncounted(text) === query,
+      text => uncounted(text) === query || uncounted(clean(text).replace(/^\p{Lu}\s+(?=\p{Lu})/u, '')) === query,
       text => plain(text).startsWith(query) && !/[\p{L}\p{N}]/u.test(plain(text)[query.length] || ' '),
       text => (' ' + low(text)).split(query).slice(0, -1).some(before => !/[\p{L}\p{N}]$/u.test(before)),
       text => query.length > 3 && low(text).includes(query),
@@ -2617,7 +2617,7 @@
   const choiceIn = (id, opener) => {
     const item = alive(id);
     const from = stillThere(opener);
-    if (!from || from === item || from.matches('input,textarea,select')) return null;
+    if (!from || from === item || from.matches('input,textarea,select') || !(T.dropdownOf(from) || from.matches('[aria-haspopup],[role=combobox]'))) return null;
     if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
@@ -2628,6 +2628,11 @@
       if (others.some(each => visible(each) && low(wordsOn(each)) === low(shown))) return { shown, picked };
     }
     return null;
+  };
+  const twinHolds = (id, text) => {
+    const { role, name } = T.record(id) || {};
+    const holders = name ? controls().filter(item => item.element !== T.record(id).element.deref() && item.role === role && clean(item.name) === clean(name) && item.element.value === text) : [];
+    return holders.length === 1 ? idOf(holders[0]) : '';
   };
   const choiceLost = (id, opener, shown) => {
     const from = stillThere(opener);
@@ -3309,7 +3314,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {

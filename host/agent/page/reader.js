@@ -340,6 +340,7 @@
   const words = token => token.replace(/\.(svg|png|gif|jpe?g|webp).*$/i, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_./#:]+/g, ' ').trim().toLowerCase();
   const NOISE_WORD = /^(icon|icons|svg|btn|button|img|image|ico|fa|fas|far|fab|mdi|bi|sprite|symbol|the|link|wrapper|container|inner|outer|root|item|base|size|sm|md|lg|xl|xs|small|medium|large|primary|secondary|default|\d+|[a-z]{1,2}|.*\d{3,}.*)$/;
   const meaningful = token => words(token).split(' ').filter(word => word && !NOISE_WORD.test(word)).slice(0, 4).join(' ');
+  const isGlyph = node => ICON_FONT.test(node.getAttribute('class') || '') && /^[a-z][a-z0-9_]*$/.test(clean(node.textContent));
   const hintOf = element => {
     const probes = [];
     const nodes = [element, ...element.querySelectorAll('svg,use,img,i,span,[class*=icon]')].slice(0, 8);
@@ -351,6 +352,7 @@
     if (direct) return direct;
     for (const node of nodes) {
       const tag = node.tagName;
+      if (isGlyph(node)) return words(clean(node.textContent));
       if (tag === 'use') {
         const token = meaningful((node.getAttribute('href') || node.getAttribute('xlink:href') || '').split('#').pop());
         if (token) return token;
@@ -1124,11 +1126,12 @@
       return { role: 'clickable', weak: !pointer };
     };
 
+    const isCard = element => !/^TR$/.test(element.tagName) && roleOf(element) !== 'row' && !element.querySelector('table,ul,ol,textarea,select,input:not([type=checkbox],[type=radio],[type=hidden])') && gatherText(element, 400).length < 300 && element.querySelectorAll(CONTROL_SELECTOR).length < 9;
     const emitEntry = (element, role, box, visible, state, extra = {}) => {
       const entry = { element, role, box, visible, offset: state.offset, ghost: state.ghost, ...extra };
       entries.push(entry);
       emitted.add(element);
-      lines.add({ entry }, visible, state.depth, state.block, state.row);
+      lines.add({ entry }, visible, state.depth, state.card || state.block, state.row);
       return entry;
     };
 
@@ -1181,10 +1184,13 @@
       const text = clean(raw);
       if (!text || (text.length === 1 && /[|·•,\-–—/:]/.test(text) && !node.parentElement?.closest(CODE_BOX))) return;
       const holder = node.parentElement;
+      if (holder?.parentElement && isGlyph(holder) && gatherText(holder.parentElement, 20)) return;
       const tip = holder?.childNodes.length === 1 && tipOf(holder, text);
       const part = { text: tip ? `${text} (${tip})` : text, before: /^\s/.test(raw), after: /\s$/.test(raw), node, visible };
       texts.push(part);
-      lines.add(part, visible, state.depth, state.block, state.row);
+      if (state.card && lines.line?.block === state.card && lines.line.within !== state.block) part.apart = true;
+      lines.add(part, visible, state.depth, state.card || state.block, state.row);
+      if (state.card) lines.line.within = state.block;
     };
 
     const walk = (node, state) => {
@@ -1275,7 +1281,7 @@
 
       if (state.row && (tag === 'TD' || tag === 'TH' || /^(cell|gridcell|columnheader|rowheader)$/.test(role))) {
         const line = lines.line;
-        if (line?.row === state.row && line.parts.length && !line.parts.at(-1).bar) line.parts.push({ text: '|', bar: true, before: true, after: true });
+        if (line?.row === state.row && line.parts.length && !line.parts.at(-1).bar && !(line.parts.length === 1 && line.parts[0].entry?.element === state.row)) line.parts.push({ text: '|', bar: true, before: true, after: true });
       }
 
       let found = null;
@@ -1299,6 +1305,11 @@
           if (found) {
             const name = found.container ? '' : found.role === 'canvas' ? clean(element.getAttribute('aria-label')) : nameOf(element, found.role);
             const lengthy = found.role === 'clickable' && gatherLong(element);
+            const card = found.container && found.role === 'clickable' && !state.row && !next.inside && isCard(element);
+            if (card) {
+              lines.break();
+              next.card = element;
+            }
             const entry = emitEntry(element, found.role, reach, reachVisible, next, { name, weak: found.weak, container: found.container || lengthy });
             const fold = /^(clickable|button)$/.test(found.role) && foldOf(element);
             if (fold?.open) inset.add(fold.panel);
@@ -1334,7 +1345,7 @@
       }
 
       let structure = null;
-      if (role === 'heading' && inView && shown && !next.inside && !state.row) {
+      if (role === 'heading' && inView && shown && !next.inside && !state.row && !next.card) {
         const level = Number(element.getAttribute('aria-level')) || Number(tag[1]) || 2;
         lines.break();
         lines.add({ text: '#'.repeat(Math.min(6, level)), marker: true, after: true }, visible, next.depth, element, null);
@@ -1372,7 +1383,9 @@
       }
       const isRow = tag === 'TR' || role === 'row';
       if (isRow && box && inView && heightOf(box) < 160 && !element.querySelector('table')) {
-        lines.break();
+        const own = lines.line?.parts.length === 1 && lines.line.parts[0].entry;
+        if (own?.element === element && own.container) lines.line.row = element;
+        else lines.break();
         next.row = element;
         next.block = element;
       }
@@ -1695,7 +1708,7 @@
     const wrappers = kept.filter(entry => entry.role === 'clickable' && !entry.dropped && (entry.container || !entry.name));
     for (const wrapper of wrappers) {
       const inner = kept.filter(entry => entry !== wrapper && !entry.dropped && composedContains(wrapper.element, entry.element));
-      if (inner.length === 1 && (inner[0].role === 'radio' || gatherText(wrapper.element, 400).replace(inner[0].name || '', '').length <= (inner[0].name || '').length + 3)) wrapper.dropped = true;
+      if (inner.length === 1 && (inner[0].role === 'radio' || (gatherText(wrapper.element, 400).replace(gatherText(inner[0].element, 400), '').replace(inner[0].name || '', '').match(/[\p{L}\p{N}]/gu) || []).length < 3)) wrapper.dropped = true;
     }
     kept.sort((a, b) => order.get(a) - order.get(b));
     return { kept: kept.filter(entry => !entry.dropped), notes };
@@ -2120,12 +2133,13 @@
           before = date && { ...date, role: entry.role };
           piece = short ? `[${entry.record.id}] ${date.day}` + stateOf(entry.element, entry.role, entry.name) + (entry.note ? ` (${entry.note})` : '') : renderEntry(entry, doubtful && !stated && !(date && entry.name) ? where : '');
         } else piece = part.text;
+        if (previous?.entry?.container && previous.entry.role === 'clickable') text += ':';
         if (text) {
           const glued = previous && !previous.entry && !part.entry && !part.apart && !previous.after && !part.before;
           const punctuation = previous?.entry && !part.entry && /^[,.;:!?)]/.test(piece);
           text += glued || punctuation || (part.entry && /[([]$/.test(text)) ? '' : part.apart && !part.entry && !previous.entry ? ' · ' : ' ';
         }
-        text += piece;
+        text += part.apart && !part.entry && /·$/.test(text.trimEnd()) ? piece.replace(/^·\s*/, '') : piece;
         if (!part.bar) pieces.push(piece);
         previous = part;
       }
@@ -2329,7 +2343,8 @@
         });
       });
     };
-    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
+    const redrawn = node => node?.nodeType === 1 && !node.matches('[role=alert],[role=status],[aria-live]') && (!!node.querySelector('input:not([type=hidden]),select,textarea') || node.querySelectorAll(CONTROL_SELECTOR).length > 2);
+    const vanished = store.journal.filter(({ node }) => !node.deref()?.isConnected && !redrawn(node.deref())).map(({ text }) => text).filter(text => squash(text) && !present.includes(squash(text).slice(0, 30)) && !stands(text));
     store.journal = [];
     return [...new Set(vanished)].slice(-6).map(text => clip(text, 140));
   };

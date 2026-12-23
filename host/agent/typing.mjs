@@ -541,6 +541,11 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
       await page().chord('Delete');
       throw new Surprise(`${id} was given "${text.slice(0, 60)}", but the field wants its parts typed one by one and made "${now.value}" of it. Choose the day in its calendar, or type each part on its own`);
     }
+    const twin = !now.value && (await page().handsOn(id, 'twinHolds', id, text).catch(() => ''));
+    if (twin) {
+      context.log.push(`the page moved the text from ${id} into its other field of that name, ${twin}`);
+      return twin;
+    }
     if (!now.value) throw new Surprise(`${id} stayed empty after typing "${text.slice(0, 60)}"`);
     if (!(await page().handsOn(id, 'isText', id).catch(() => true))) {
       const options = await page().handsOn(id, 'optionNames', id).catch(() => []);
