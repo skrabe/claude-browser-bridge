@@ -613,7 +613,7 @@
   const FITS = {
     type: ({ element, role }) => element.tagName !== 'SELECT' && (element.matches('input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=file],[type=image]),textarea') || element.isContentEditable || T.TEXT_INPUT_ROLES.has(role) || role === 'slider' || role === 'code editor'),
     check: ({ role }) => T.TOGGLE_ROLES.has(role),
-    select: ({ element, role }) => element.tagName === 'SELECT' || role === 'combobox' || role === 'select' || element.hasAttribute('aria-haspopup'),
+    select: ({ element, role }) => element.tagName === 'SELECT' || role === 'combobox' || role === 'select' || element.hasAttribute('aria-haspopup') || !!T.dropdownOf(element),
   };
   const titled = element => {
     const own = element && clean(element.innerText);
@@ -845,11 +845,16 @@
       }
       const wanted = target.role && [target.role, ...(ALIKE[target.role] || [])];
       list = wanted ? all.filter(item => wanted.includes(item.role)) : all.filter(item => item.role !== 'right-click area');
+      if (target.role === 'select' && target.text == null) {
+        const drops = list.filter(item => FITS.select(item));
+        if (drops.length) list = drops;
+      }
       if (FITS[target.fit]) {
         const able = list.filter(FITS[target.fit]);
         const named = target.text == null ? able : matchText(able, target.text, item => item.name, target.exact);
         const fitting = named.length ? narrow(target.is ? named.filter(item => states[target.is]?.(item.element)) : named, target) : [];
         if (fitting.length) list = able;
+        else if (target.fit === 'select' && target.text == null) list = list.filter(isField);
         else if (target.fit === 'check') list = list.filter(item => item.role !== 'link');
       }
       if (target.place) list = byVisibleText(target.text, true);
@@ -2179,6 +2184,15 @@
     const old = new Set([...before].filter(element => !element.isConnected && !element.matches('[role=option]')).map(element => `${element.tagName} ${clean(element.textContent)}`));
     return element => old.has(`${element.tagName} ${clean(element.textContent)}`);
   };
+  const tickNames = id => {
+    const opener = alive(id);
+    const ticks = controls().filter(item => /^(checkbox|switch|radio)$/.test(item.role) && item.name && visible(item.element));
+    for (let node = T.composedParent(opener), climbs = 0; node && climbs < 4 && !/^(BODY|MAIN|HTML)$/.test(node.tagName); node = T.composedParent(node), climbs++) {
+      const near = ticks.filter(item => T.composedContains(node, item.element));
+      if (near.length) return near.slice(0, 25).map(item => clip(item.name, 60));
+    }
+    return [];
+  };
   const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id).filter((same => element => !same(element))(redrawn()))).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
   const option = (wanted, id, early) => {
     const items = optionItems(id).filter(element => element.matches(OPTION) || element.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio]').length < 2);
@@ -2650,7 +2664,7 @@
   const choiceIn = (id, opener) => {
     const item = alive(id);
     const from = stillThere(opener);
-    if (!from || from === item || from.matches('input,textarea,select') || (item.matches('button,a,input,[role=button]') && !T.dropdownOf(from) && !from.matches('[aria-haspopup],[role=combobox]'))) return null;
+    if (!from || from === item || from.contains(item) || from.matches('input,textarea,select') || (item.matches('button,a,input,[role=button]') && !T.dropdownOf(from) && !from.matches('[aria-haspopup],[role=combobox]'))) return null;
     if (/^(button|link)$/.test(roleOf(item)) && item.closest('dialog,[role=dialog],[role=alertdialog]')) return null;
     const shown = wordsOn(from);
     const picked = wordsOn(item);
@@ -3356,7 +3370,7 @@
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
-    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
+    chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {

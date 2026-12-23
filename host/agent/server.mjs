@@ -1899,6 +1899,9 @@ const refilled = async (id, context, label) => {
 };
 const act = async (kind, id, step, context, bad, met) => {
   if (kind === 'click') await refilled(id, context, nameOf(id, step.on));
+  const either = targetOf(step.on)?.text;
+  const pressed = known.get(id)?.name;
+  if (kind === 'click' && pressed && /[^|]\|[^|]/.test(either) && !pressed.toLowerCase().includes(either.toLowerCase())) context.log.push(`of "${either}" it was "${pressed}" that was clicked`);
   const wanted = kind === 'click' && context.next?.do === 'expect' && context.next.see ? context.next.see : null;
   const missing = wanted && !wanted.gone && !(await page().hands('sees', wanted).catch(() => true)) ? wanted : null;
   const asking = /^f\d+e/.test(id) ? await page().botCheck().catch(() => null) : null;

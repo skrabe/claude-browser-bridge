@@ -36,6 +36,7 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
       const open = await page().handsOn(id, 'isOpen', id);
       await page().handsOn(id, 'markOptions', open, id);
       let start = await page().mutations();
+      const ticked = open ? [] : await page().handsOn(id, 'tickNames', id).catch(() => []);
       if (!open) await pressSafely(id, context);
       await page().hands('quietAfter', start);
       await page().handsOn(id, 'bless', id).catch(() => {});
@@ -72,6 +73,8 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
           if (option) context.log.push(`the search found nothing for "${each}" as a whole, so it was looked up with "${query}"`);
         }
       }
+      const boxes = async () => (await page().handsOn(id, 'tickNames', id).catch(() => [])).filter(name => !ticked.includes(name));
+      if (!option && !(await page().handsOn(id, 'optionNames', id)).length && (await boxes()).length) throw new Surprise(`${id} opened a list of boxes to tick, not of options: ${(await boxes()).map(name => `"${name}"`).join(', ')}. Use check on the ones you want`);
       if (!option && !(await page().handsOn(id, 'optionNames', id)).length) {
         await pressSafely(id, context);
         await search(12);

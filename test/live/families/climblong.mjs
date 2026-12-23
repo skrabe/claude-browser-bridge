@@ -1,4 +1,8 @@
 export const pages = {
+  units: `<title>Units</title><style>.menu{display:none}.open .menu{display:block}</style><h1>Units</h1><div>Body/Regular <button onclick="out.textContent+='detached '">Detach</button></div>
+    ${['Line height', 'Letter spacing'].map((name, at) => `<div><label>${name} <input value=0></label><div class=dropdown id=d${at}><button class="dropdown-trigger" onclick="this.parentElement.classList.toggle('open')"><span>%</span> <i class="chevron-down">▾</i></button><div class="menu dropdown-menu" role=listbox>${['px', '%'].map(unit => `<div role=option style="cursor:pointer" onclick="d${at}.querySelector('span').textContent='${unit}';d${at}.classList.remove('open')">${unit}</div>`).join('')}</div></div></div>`).join('')}
+    <div style="position:relative"><button id=lab onclick="tags.hidden=!tags.hidden">Labels</button><div id=tags hidden><label><input type=checkbox> priority high</label><label><input type=checkbox> priority low</label></div></div>
+    <div style="cursor:pointer" onclick="out.textContent+='row '"><b style="cursor:pointer" onclick="event.stopPropagation();box.showModal()">Layer one</b> Inter 16px</div><dialog id=box><h2>Rename</h2><input aria-label="New name"><button onclick="box.close()">Cancel</button></dialog><p id=out></p>`,
   faded: `<title>Faded</title><main><h1>Upload</h1><p>No file yet</p><div id=done style="opacity:0">All finished, thank you</div><button onclick="done.style.opacity=1">Finish</button><div style="height:1800px"></div><section style="opacity:0"><h2>Reviews</h2><p>Loved by many</p></section></main>`,
   framed: `<title>Framed</title><h1>Outer</h1><h2>The form</h2><iframe style="width:500px;height:260px" srcdoc="<h3>Inner form</h3><label>First name <input id=a></label><button onclick='out.textContent=1+(+out.textContent)'>Top button</button><p id=out>0</p><div style='height:900px'></div><label>Last name <input id=b></label>"></iframe><h2>After</h2><p>Other words</p>`,
   times: `<title>Times</title><label>Preferred Time <input type=time></label><label>Start Month <input type=month></label><label>Meeting <input type=datetime-local></label><input type=date aria-label="Select date"><input aria-label="Birthday" id=day onchange="this.value='10/04/12'"><button>Save</button>`,
@@ -124,5 +128,24 @@ export const cases = [
   ['parts of what a script gave can be used', 'times', async ({ act, ok }) => {
     const reply = await act({ do: 'js', code: '({ when: "2027-05-06", list: ["a", { b: "09:15" }] })', as: 'now' }, { do: 'type', on: 'Select date', text: '{{now.when}}' }, { do: 'type', on: 'Preferred Time', text: '{{now.list[1].b}}' });
     ok('used', /"Select date" = "2027-05-06"/.test(reply.s) && /"Preferred Time" = "09:15"/.test(reply.s), reply.s);
+  }],
+  ['a dropdown beside a caption is the dropdown, not a button near it', 'units', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'select', on: { role: 'dropdown', near: 'Line height' }, text: 'px' });
+    ok('chosen', /Plan finished/.test(reply.s) && (await js('d0.querySelector("span").textContent + d1.querySelector("span").textContent')) === 'px%', reply.s);
+    ok('nothing else pressed', !(await js('out.textContent')), reply.s);
+    const none = await act({ do: 'select', on: { role: 'dropdown', near: 'Layer one' }, text: 'px' });
+    ok('never a plain button', !(await js('out.textContent')), none.s);
+  }],
+  ['a list of tick boxes is told as one', 'units', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'select', on: 'Labels', text: 'priority::low' });
+    ok('told and left open', /boxes to tick, not of options: "priority high", "priority low"/.test(reply.s) && !(await js("tags.hidden")), reply.s);
+  }],
+  ['a name inside its own row is no choice in a list', 'units', async ({ act, ok }) => {
+    const reply = await act({ do: 'click', on: { text: 'Layer one Inter 16px' } }, { do: 'click', on: { css: 'b' } });
+    ok('no false note', /Plan finished/.test(reply.s) && !/did not take the choice/.test(reply.s), reply.s);
+  }],
+  ['of two names it says which was clicked', 'units', async ({ act, ok }) => {
+    const reply = await act({ do: 'click', on: 'Attach|Detach' });
+    ok('told', /of "Attach\|Detach" it was "Detach" that was clicked/.test(reply.s), reply.s);
   }],
 ];
