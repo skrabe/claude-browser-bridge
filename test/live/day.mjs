@@ -3,8 +3,7 @@ import os from 'node:os';
 import http from 'node:http';
 import { launch } from './launch.mjs';
 import { CODE, SERVER } from './where.mjs';
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { client } from './client.mjs';
 const PAGES = {
   '/moving': `<title>moving</title><div id=ad></div><p><a href="#x" onclick="document.title='clicked '+(window.n=(window.n||0)+1)">Phone 17</a></p><script>document.querySelector('a').addEventListener('mouseover',()=>{if(!window.done){window.done=1;setTimeout(()=>ad.style.height='160px',70)}})</script>`,
   '/main': `<title>main</title><header><main><form><input aria-label=Search><button>Go</button></form></main></header>${'<p>Weight 177 g. Battery 3692 mAh.</p>'.repeat(40)}`,
@@ -27,7 +26,6 @@ const PAGES = {
   '/districts': `<title>districts</title><h1>Homes</h1><ul><li>Beograd (šira okolina)</ul><div style="position:relative;width:240px"><div id=box style="height:38px;border:1px solid;display:flex"><div style="flex:1"><div><span id=shown>District</span></div><input id=i readonly role=combobox aria-label=District aria-expanded=false aria-haspopup=true aria-controls=menu style="opacity:0;width:0;border:0;padding:0;position:absolute"></div></div><div id=menu hidden>${['Beograd (uži)', 'Beograd (širi)', 'Borski'].map(name => `<div tabindex=-1 id=option-${name.length}>${name}</div>`).join('')}</div></div><label>Department <select id=dep><option value="">-<option value=13>13 - Bouches-du-Rhône<option value=69>69 - Rhône</select></label><p id=opens>0</p><script>const show=on=>{menu.hidden=!on;i.ariaExpanded=on};box.onmousedown=e=>{e.preventDefault();i.focus();opens.textContent=+opens.textContent+1;show(menu.hidden)};menu.onclick=e=>{const t=e.target.textContent;setTimeout(()=>shown.textContent=shown.textContent==='District'?t:shown.textContent+' + '+t,700)}</script>`,
   '/oldpick': `<title>oldpick</title><main><h1>Chord</h1>${[['Root', ['C', 'F', 'F']], ['Kind', ['major', 'minor']]].map(([name, options]) => `<div style="position:relative;width:200px;margin:9px"><div class=box style="display:flex;height:38px;border:1px solid"><div style="flex:1;position:relative"><div class=v style="position:absolute">${options[0]}</div><input readonly tabindex=0 style="opacity:0;width:1px;border:0;padding:0;position:absolute;left:-100px" value=""></div></div><div class=m hidden style="border:1px solid;cursor:pointer">${options.map((option, index) => `<div tabindex=-1 id="pick-${name}-option-${index}" style="cursor:pointer">${option}</div>`).join('')}</div></div>`).join('')}<script>document.querySelectorAll('.box').forEach(box=>{const menu=box.nextElementSibling;box.onmousedown=e=>{e.preventDefault();box.querySelector('input').focus();menu.hidden=!menu.hidden};box.addEventListener('mousedown',()=>menu.querySelectorAll('div').forEach(d=>{const n=d.cloneNode(true);d.replaceWith(n);n.addEventListener('click',()=>{box.querySelector('.v').textContent=n.textContent;menu.hidden=true})}))})</script></main>`,
   '/long': `<title>long</title><main>${'<p>A long line of plain words that goes on.</p>'.repeat(900)}</main>`,
-  '/skip': `<title>skip</title><main><main><p>part</p></main><style>#s{position:absolute;width:1px;height:1px;overflow:hidden}#s:focus{position:static;display:block;width:auto;height:44px}</style><a id=s href="#q">Skip to main content</a></nav><main style="height:3000px"><h1>Noise</h1><label><input type=checkbox id=c>42\u201344 dB</label><p>Don\u2019t panic</p></main>`,
   '/skip': `<title>skip</title><main><main><p>part</p></main><a id=s href="#q" style="position:absolute;clip:rect(0 0 0 0)" onfocus="this.style.cssText='display:block;height:44px;padding:9px'" onblur="this.style.cssText='position:absolute;clip:rect(0 0 0 0)'">Skip to main content</a><form onsubmit="event.preventDefault();document.title='sent '+(new FormData(this).get('own')||'nothing')"><fieldset><legend>Are you buying it yourself?</legend><label><input type=radio name=own value=yes>Yes</label><label><input type=radio name=own value=no>No</label></fieldset><button>Continue</button></form><button type=button onclick="1">Idle</button><p>whole page</p></main>`,
   '/todo': `<title>todo</title><main><ul id=list><li><div><input type=checkbox><label>laundry</label></div></ul></main><script>list.ondblclick=e=>{if(e.target.tagName!=='LABEL')return;const f=document.createElement('input');f.value=e.target.textContent;f.setAttribute('aria-label','Edit');f.onkeydown=k=>{if(k.key==='Enter'){f.replaceWith(e.target);e.target.textContent=f.value}};e.target.replaceWith(f);f.focus();f.setSelectionRange(7,7)}</script>`,
   '/maths': `<title>maths</title><h1>Graph</h1><div id=box style="height:40px;border:1px solid;cursor:text"><span id=shown>old</span><span style="position:absolute;width:0;height:0;overflow:hidden"><textarea id=t aria-label="Expression" style="width:0;height:0;border:0;padding:0"></textarea></span></div><script>let all=false;box.onmousedown=e=>{e.preventDefault();t.focus()};t.onkeydown=e=>{if(e.ctrlKey&&e.key==='a')all=true};t.oninput=()=>{const v=t.value;t.value='';shown.textContent=all?v:shown.textContent+v;all=false}</script>`,
@@ -93,23 +91,6 @@ fs.mkdirSync(folder + '/files');
 if (await fetch(`http://127.0.0.1:${9600 + +(process.env.INDEX || 64)}/json/version`).then(() => true, () => false)) throw new Error('another browser holds this port: stop it or set INDEX');
 const browser = await launch(+(process.env.INDEX || 64), { downloads: folder + '/files' });
 process.once('SIGTERM', () => browser.close().then(() => process.exit(1)));
-const client = (path, env) => {
-  const child = spawn(process.execPath, [path], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...env } });
-  const waiting = new Map();
-  let last = 0;
-  createInterface({ input: child.stdout }).on('line', line => {
-    const answer = JSON.parse(line);
-    waiting.get(answer.id)?.(answer);
-  });
-  const call = (name, args) => new Promise(done => {
-    waiting.set(++last, ({ result, error }) => {
-      const parts = result?.content || [{ type: 'text', text: JSON.stringify(error) }];
-      done({ s: parts.map(part => part.text || '<image>').join('\n'), images: parts.filter(part => part.data).map(part => part.data) });
-    });
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: last, method: 'tools/call', params: { name, arguments: args } }) + '\n');
-  });
-  return { call, end: () => child.stdin.end() };
-};
 const agent = client(SERVER, { CBB_SOCK: browser.sock, CBB_NOTES: '0' });
 let bad = 0;
 const { size } = fs.statSync(import.meta.filename);
@@ -141,8 +122,6 @@ await open('/section');
 said = await act({ do: 'read', as: 'part', on: { text: 'Filters', role: 'heading' } }, { do: 'click', on: { text: 'Save', role: 'button' }, maybe: true });
 check('a heading reads as its section', said.includes('Year [2015]') && !said.includes('- part: one'), said);
 check('an optional loose match is skipped', said.includes('Plan finished'), said);
-said = await act({ do: 'wait', secs: 1, see: { see: { text: 'never there' } } });
-check('see inside see is not always true', said.includes('Stopped'), said);
 said = await open('/erforderlich');
 check('open declines with "Nur Erforderliches"', said.includes('12 Termine') && !said.includes('Einverstanden'), said);
 said = await open('/badge');

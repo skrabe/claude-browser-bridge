@@ -22,8 +22,8 @@ export const client = (server, env = {}) => {
   const call = async (name, given) => {
     const started = performance.now();
     const answer = await ask('tools/call', { name, arguments: given });
-    const s = (answer.result?.content || [{ text: JSON.stringify(answer) }]).map(part => part.text || '<image>').join('\n');
-    return { ms: Math.round(performance.now() - started), s, err: answer.result?.isError };
+    const parts = answer.result?.content || [{ text: JSON.stringify(answer) }];
+    return { ms: Math.round(performance.now() - started), s: parts.map(part => part.text || '<image>').join('\n'), images: parts.filter(part => part.data).map(part => part.data), err: answer.result?.isError };
   };
   return { ask, call, end: () => child.stdin.end() };
 };

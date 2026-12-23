@@ -120,7 +120,7 @@ const cases = {
     shop.flags.drop = true;
     await say('form post, answer lost', hand.act([{ do: 'type', on: 'Name', text: 'Mila' }, click('Place order')]), /unknown whether/);
     shop.flags.drop = false;
-    check('form post: sent once', shop.orders.length <= 2, shop.orders.length);
+    check('form post: sent once', new Set(shop.orders.map(each => each.body)).size === 1, JSON.stringify(shop.orders));
   },
   async 'slow answer'() {
     shop.orders.length = 0;

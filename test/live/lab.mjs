@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { chrome } from './chrome.mjs';
-import { EXTENSION, HOST, SERVER } from './where.mjs';
+import { newProfile, openChrome, prepare } from './launch.mjs';
+import { EXTENSION, SERVER } from './where.mjs';
 
 const OURS = 'chrome-extension://fejdlcnoenbffnjelifjljifbdnbnbjc/background.js';
 export const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -40,18 +40,14 @@ export const session = async address => {
   return { send, run, close: () => socket.close() };
 };
 
-export async function browser(index, { profile = fs.mkdtempSync((fs.mkdirSync(os.homedir() + '/.cache/cbb-bench', { recursive: true }), os.homedir() + '/.cache/cbb-bench/sturdy-')), flags = [], extensions = [] } = {}) {
+export async function browser(index, { profile = newProfile('sturdy-'), flags = [], extensions = [] } = {}) {
   const port = 9600 + index;
   const sock = `/tmp/cbb-${path.basename(profile)}.sock`;
-  fs.mkdirSync(profile + '/NativeMessagingHosts', { recursive: true });
-  fs.writeFileSync(profile + '/host.sh', `#!/bin/sh\nexport CBB_SOCK="${sock}"\nexec "${process.execPath}" "${HOST}" --native-host\n`, { mode: 0o755 });
-  fs.writeFileSync(profile + '/NativeMessagingHosts/com.claude.browserbridge.json', JSON.stringify({ name: 'com.claude.browserbridge', description: 'test', path: profile + '/host.sh', type: 'stdio', allowed_origins: ['chrome-extension://fejdlcnoenbffnjelifjljifbdnbnbjc/'] }));
-  fs.mkdirSync(profile + '/Default', { recursive: true });
-  if (!fs.existsSync(profile + '/Default/Preferences')) fs.writeFileSync(profile + '/Default/Preferences', JSON.stringify({ extensions: { ui: { developer_mode: true } }, download: { default_directory: profile + '/downloads' }, savefile: { default_directory: profile + '/downloads' } }));
+  prepare(profile, sock);
   let child;
   const answers = () => fetch(`http://127.0.0.1:${port}/json/version`).then(reply => reply.ok, () => false);
   const start = async () => {
-    child = spawn(chrome(), ['--headless=new', '--user-data-dir=' + profile, '--load-extension=' + [EXTENSION, ...extensions].join(), '--disable-features=DisableLoadExtensionCommandLineSwitch', '--no-first-run', '--disk-cache-size=1000000', '--remote-debugging-port=' + port, '--window-size=1440,900', ...flags, 'about:blank'], { env: { ...process.env, CBB_SOCK: sock }, stdio: 'ignore' });
+    child = openChrome({ profile, sock, port, extensions: [EXTENSION, ...extensions], flags });
     for (let round = 0; round < 200; round++) {
       if (fs.existsSync(sock) && (await answers())) return;
       await pause(100);
@@ -196,7 +192,6 @@ export function agent(sock, env = {}, name = 'claude-code') {
   const ready = start();
   return {
     cancel: () => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: next, reason: 'user' } }) + '\n'),
-    ask: async (method, params = {}) => (await ready, rpc(method, params)),
     call: async (...args) => (await ready, call(...args)),
     act: async (steps, more = {}) => (await ready, call('act', { steps, ...more })),
     restart: async (signal = 'SIGKILL') => {
@@ -220,7 +215,7 @@ export function site(port = 0) {
   const held = [];
   const hits = [];
   const hooks = { order: null };
-  const flags = { delay: 0, drop: false, status: 200 };
+  const flags = { delay: 0, drop: false };
   const shell = (title, body) => `<!doctype html><meta charset=utf-8><title>${title}</title><style>body{font:16px sans-serif;margin:24px}label{display:block;margin:6px}</style>${body}`;
   const fields = count => Array.from({ length: count }, (_, index) => `<label>Field ${index + 1} <input name=f${index + 1}></label>`).join('');
   const pages = {
@@ -228,7 +223,7 @@ export function site(port = 0) {
     '/work': () => shell('Work', `<h1>Work order</h1><form onsubmit="event.preventDefault();send()">${fields(12)}<button>Send order</button></form><p id=out role=status></p><script>
       async function send(){const out=document.getElementById('out');out.textContent='Sending...';const body=JSON.stringify({...Object.fromEntries(new FormData(document.forms[0])),press:Math.random()});
       try{const r=await fetch('/api/order',{method:'POST',headers:{'content-type':'application/json'},body});const j=await r.json();out.textContent=r.ok?'Order '+j.number+' placed':'Failed: '+j.error}catch(e){out.textContent='Could not reach the shop'}}</script>`),
-    '/shop': () => shell('Shop', '<h1>Checkout</h1><form method=post action=/pay><label>Name <input name=name></label><label>Card <input name=card autocomplete=cc-number></label><button>Place order</button></form>'),
+    '/shop': () => shell('Shop', '<h1>Checkout</h1><form method=post action=/pay onsubmit="this.press.value=Math.random()"><input type=hidden name=press><label>Name <input name=name></label><label>Card <input name=card autocomplete=cc-number></label><button>Place order</button></form>'),
     '/orders': () => shell('Your orders', `<h1>Your orders</h1><ul>${orders.map(each => `<li>Order ${each.number}</li>`).join('')}</ul>`),
     '/hog': () => shell('Hog', '<h1>Hog</h1><button id=b onclick="hog(+(new URLSearchParams(location.search).get(\'ms\')||60000))">Compute</button><p id=out></p><script>function hog(ms){const end=performance.now()+ms;while(performance.now()<end);document.getElementById("out").textContent="Computed"}</script>'),
     '/alerts': () => shell('Alerts', '<h1>Alerts</h1><button onclick="for(let i=0;;i++)alert(\'Notice \'+i)">Go</button>'),
@@ -259,9 +254,8 @@ export function site(port = 0) {
       if (flags.delay) await pause(flags.delay);
       if (flags.drop) return response.destroy();
       if (url.pathname === '/pay') return html(shell('Thank you', `<h1>Thank you</h1><p>Order ${order.number} placed</p>`));
-      response.statusCode = flags.status;
       response.setHeader('content-type', 'application/json');
-      return response.end(JSON.stringify(flags.status < 400 ? { number: order.number } : { error: 'server trouble' }));
+      return response.end(JSON.stringify({ number: order.number }));
     }
     if (url.pathname === '/never') return held.push(response);
     if (url.pathname === '/half') {

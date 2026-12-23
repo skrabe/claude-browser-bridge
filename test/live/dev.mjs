@@ -5,7 +5,8 @@ import { launch } from './launch.mjs';
 import { SERVER } from './where.mjs';
 
 const part = process.env.PART;
-const port = 8961 + +(part || 0);
+const index = +(process.env.INDEX || 78);
+const port = 8800 + index;
 const map = Buffer.from(JSON.stringify({ version: 3, sources: ['src/real.ts'], names: [], mappings: 'AAAA;AAUA' })).toString('base64');
 const pages = {
   '/touch': `<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><title>Touch</title></head><body><button style="padding:20px" onclick="document.querySelector('output').value += ' tapped'">Tap me</button><output></output><div role="slider" aria-label="Pad" tabindex="0" style="width:300px;height:150px;background:#cde;touch-action:none">Pad</div><script>const seen = new Set(); let moved = 0, start = 0; for (const name of ['touchstart', 'touchmove', 'touchend', 'pointerdown', 'click']) document.addEventListener(name, event => { seen.add(name + (event.pointerType ? ':' + event.pointerType : '')); if (name === 'touchstart') start = event.touches[0].clientX; if (name === 'touchmove') document.querySelector('[role=slider]').style.transform = \`translateX(\${(moved = Math.round(event.touches[0].clientX - start))}px)\`; }, true)</script></body></html>`,
@@ -40,14 +41,15 @@ const server = http.createServer((request, response) => {
   if (url === '/api/list') return response.setHeader('content-type', 'application/json').end('["one","two"]');
   if (pages[url]) return response.setHeader('content-type', 'text/html').end(pages[url]);
   response.writeHead(404).end('nope');
-}).listen(port, '127.0.0.1');
+});
+await new Promise((done, fail) => server.once('error', fail).listen(port, '127.0.0.1', done));
 const U = `http://127.0.0.1:${port}`;
 let bad = 0;
 const check = (name, holds, answer) => {
   if (!holds) bad++;
   console.log(`${holds ? 'ok ' : 'BAD'} ${name}${holds ? '' : '\n' + String(answer).slice(0, 1500)}`);
 };
-const browser = await launch(+(process.env.INDEX || 78));
+const browser = await launch(index);
 const agent = client(SERVER, { CBB_SOCK: browser.sock, CBB_NOTES: '0' });
 const act = async (...steps) => (await agent.call('act', { steps })).s;
 let said;

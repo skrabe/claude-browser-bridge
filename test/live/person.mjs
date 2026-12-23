@@ -37,21 +37,7 @@ export const person = async cdp => {
     notifications: Object.keys(await chrome.notifications.getAll()),
     front: (await chrome.tabs.query({ active: true, lastFocusedWindow: true })).map(each => each.title),
   }))()`);
-  const bring = () => extension('showHandoff([...handoffs.keys()][0])');
-  const skip = () => extension('[...handoffs.values()][0].declined = true');
   const press = button => extension(`(async () => chrome.notifications.onButtonClicked.dispatch(Object.keys(await chrome.notifications.getAll())[0], ${button}))()`);
-  const page = async words => {
-    const session = await attach((await targets()).find(each => each.type === 'page' && (each.url + each.title).includes(words)).targetId);
-    return {
-      run: expression => evaluate(session, expression),
-      type: text => send('Input.insertText', { text }, session),
-      key: async (key, code) => {
-        await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code, text: key === 'Enter' ? '\r' : undefined }, session);
-        await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code }, session);
-      },
-      shot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' }, session)).data, 'base64'),
-    };
-  };
   const hands = async words => {
     const target = (await targets()).find(each => each.type === 'page' && (each.url + each.title).includes(words));
     const session = await attach(target.targetId);
@@ -80,5 +66,5 @@ export const person = async cdp => {
       heard: () => extension(`(() => { try { return JSON.stringify([...state.values()].flatMap(each => (each.events || []).filter(event => event.method === 'Runtime.bindingCalled').map(event => event.params.payload))); } catch { return null; } })()`),
     };
   };
-  return { targets, signals, bring, skip, press, page, hands, close: () => socket.close() };
+  return { signals, press, hands, close: () => socket.close() };
 };
