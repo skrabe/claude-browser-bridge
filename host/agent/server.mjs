@@ -2648,7 +2648,7 @@ const steps = async (list, context) => {
       else error.where = { step, rest: list.slice(index + 1), delivered: !!error.delivered, refused: !!error.refused, trouble: error.trouble, doubt: error.doubt, fields: error.fields, proof: error.proof, half: error.half, held: error.held };
       throw error;
     }
-    if (/^(type|select|check|form|upload)$/.test(step.do) && !step.enter) context.filled.at = await pageBirth();
+    if (/^(type|select|check|form|upload)$/.test(step.do) && !step.enter) page().typedIn = await pageBirth();
     if (index === list.length - 1) await stillThatDay('').catch(error => {
       error.where = { step, rest: [], delivered: true };
       throw error;
@@ -2660,7 +2660,7 @@ const steps = async (list, context) => {
 };
 const pageBirth = () => page().run('performance.timeOrigin').catch(() => 0);
 const hearAgain = async (step, context) => {
-  const lost = !!context.filled.at && context.filled.at === (await pageBirth());
+  const lost = !!page().typedIn && page().typedIn === (await pageBirth());
   const cause = "Chrome had a window of its own over this tab that blocks every click and key (after a sign-in usually 'Change your password', because the password is on a list of leaked ones)";
   if (!(await page().revive().catch(() => false))) throw new Surprise(`${cause}. Leaving the page and coming back did not close it: ask the user to look at the browser window`);
   if (lost) throw new Surprise(`${cause}. It is closed now, by leaving the page and coming back. What was typed here and not saved may be gone: look and fill it in again`);
@@ -2697,7 +2697,6 @@ const trailOf = step => {
   return `${step.do} ${step.do === 'press' ? step.key : step.do === 'goto' ? String(step.url).replace(/^https?:\/\/[^/]+/, '').split('?')[0] : `"${String(name).slice(0, 36)}"`}${place}`;
 };
 
-const filled = { at: 0 };
 const refillNote = ({ count = 0, refill } = {}, after = 'resume') => (!count ? '' : refill ? ` What was filled in there is gone; ${after} fills those ${count} fields again before it goes on.` : ` What was filled in there is gone (${count} fields), and buttons were pressed in between, so do the steps of that page again yourself.`);
 const explain = ({ trouble, doubt, proof, fields, half, last }) => {
   const parts = [];
@@ -2784,7 +2783,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   if (!list.length) throw new Error('give steps, a routine or resume');
   if (!paused.get(here().tab)?.doubt) paused.delete(here().tab);
   if (lesson) lesson.calls++;
-  const context = { touched: new Set(), watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), filled, count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
+  const context = { touched: new Set(), watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
   here().marks = context.marks;
   let head;
   let plain = false;
