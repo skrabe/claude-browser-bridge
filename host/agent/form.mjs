@@ -131,7 +131,11 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       if (filled.length) context.log.push('answered: ' + filled.map(([question, value]) => `${question} = ${value}`).join(' · '));
       if (skipped.size && step.next) context.log.push('left empty: ' + [...skipped].slice(0, 12).join(', '));
       const unused = (step.answers || []).filter(answer => !used.has(answer.q) && !step.next);
-      if (unused.length) context.log.push('no field matched: ' + unused.map(answer => `"${answer.q}"`).join(', '));
+      return unused.length ? 'no field matched: ' + unused.map(answer => `"${answer.q}"`).join(', ') : '';
+    };
+    const tell = () => {
+      const missed = report();
+      if (missed) context.log.push(missed);
     };
     let stuck = 0;
     let last = '';
@@ -145,7 +149,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
     for (let screen = 0; screen < (step.max || 15); screen++) {
       const earlier = filled.length;
       if (step.until && (await reached(step, from))) {
-        report();
+        tell();
         context.log.push('reached ' + J(step.until));
         return;
       }
@@ -193,7 +197,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
             outcome = await fillField(field, answer.a, context);
           } catch (error) {
             if (!/is gone/.test(error.message) || round > 30) {
-              report();
+              tell();
               throw error;
             }
             await wait(120);
@@ -232,8 +236,10 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
       }
       for (const field of open.values()) skipped.add(field.q);
       if (!step.next) {
-        report();
+        const missed = report();
         if (step.answers?.length && !used.size) throw new Surprise('none of the answers matches a field on this page' + (open.size ? '; it asks: ' + [...open.values()].slice(0, 12).map(field => `"${field.q}"`).join(', ') : ', which shows no fields'));
+        if (missed && context.left && !context.onlyReads && !step.maybe) throw new Surprise(missed);
+        if (missed) context.log.push(missed);
         return;
       }
       const mark = await page().run('location.href + document.body.innerText.length');

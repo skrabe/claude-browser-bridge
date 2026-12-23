@@ -23,6 +23,10 @@ export const pages = {
   wiped: `<title>Wiped</title><h1>Tags</h1><p id=out></p><div id=app></div><script>let open=false;function draw(){app.innerHTML='<button onclick="open=true;draw()">New tag</button>'+(open?'<div style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name" oninput="clearTimeout(window.z);z=setTimeout(draw,30)"><button onclick="out.textContent+=t.value?t.value+\\' \\':\\'none \\';open=false;draw()">Store</button></div>':'')}draw()</script>`,
   records: `<title>Records</title><h1>Records</h1><div id=app></div><script>const held={A:'Annual',B:'Pre-Op'};let at='';function draw(){app.innerHTML=Object.keys(held).map(k=>'<button onclick="at=\\''+k+'\\';draw()">Edit '+k+'</button>').join('')+(at?'<div><label>Tags <input id=g value="'+held[at]+'"></label><button onclick="held[at]=g.value;at=\\'\\';draw()">Store</button></div>':'')}draw()</script>`,
   glide: `<title>Glide</title><h1>Tags</h1><p id=out></p><div id=app></div><script>let open=true;function draw(){app.innerHTML=open?'<div style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name"><button id=go>Store</button></div>':'';if(open){go.onmouseenter=()=>{if(!window.once){once=1;draw()}};go.onclick=()=>{out.textContent+=t.value||'none';open=false;draw()}}}draw()</script>`,
+  vaccine: `<title>Vaccine</title><style>.dd{position:relative;width:200px;border:1px solid;cursor:pointer}.menu{display:none;position:absolute;background:#fff;border:1px solid;z-index:5}.open .menu{display:block}</style><h1>Vaccine</h1><div id=app></div><button onclick="out.textContent=JSON.stringify(held)+lot.value">Store</button><p id=out></p>
+    <script>const held={Maker:'',Site:'',Payer:'Private'},all={Maker:['Pfizer','Merck'],Site:['Left Deltoid','Right Deltoid'],Payer:['Private','Medicare']};
+    app.innerHTML=Object.keys(all).map(k=>'<div class=form-group><label>'+k+'</label><div class="dd custom-dropdown" id='+k+'><div class=dropdown-trigger><span>'+(held[k]||'Select...')+'</span><span>▾</span></div><div class="menu dropdown-menu">'+all[k].map(o=>'<div class=dropdown-option>'+o+'</div>').join('')+'</div></div></div>').join('')+'<label>Lot # <input id=lot></label>';
+    app.onclick=e=>{const d=e.target.closest('.dd');if(!d)return;const o=e.target.closest('.dropdown-option');if(o){held[d.id]=o.textContent;d.querySelector('span').textContent=o.textContent;d.classList.remove('open')}else d.classList.toggle('open')}</script>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -113,5 +117,16 @@ export const cases = [
   ['text wiped while the mouse is on its way is put back too', 'glide', async ({ act, js, ok }) => {
     const reply = await act({ do: 'type', on: 'Tag name', text: 'Blue' }, { do: 'click', on: 'Store' });
     ok('kept', (await js('out.textContent')) === 'Blue', reply.s);
+  }],
+  ['form fills drawn dropdowns by label and by id', 'vaccine', async ({ act, find, js, ok }) => {
+    const id = /\[(e\d+)\] dropdown "Payer"/.exec((await find('Payer')).s)?.[1];
+    const reply = await act({ do: 'form', answers: [{ q: 'Maker', a: 'Pfizer' }, { q: 'Site', a: 'Left Deltoid' }, { q: id, a: 'Medicare' }, { q: 'Lot', a: 'L7' }] }, { do: 'click', on: 'Store' });
+    ok('all', (await js('out.textContent')) === '{"Maker":"Pfizer","Site":"Left Deltoid","Payer":"Medicare"}L7', id + reply.s);
+  }],
+  ['a form with an answer that fits nowhere does not go on to store', 'vaccine', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'form', answers: [{ q: 'Maker', a: 'Merck' }, { q: 'Expiry', a: '2027' }] }, { do: 'click', on: 'Store' });
+    ok('stopped', /Stopped/.test(reply.s) && /no field matched: "Expiry"/.test(reply.s) && (await js('out.textContent')) === '', reply.s);
+    const after = await act({ do: 'form', answers: [{ q: 'Maker', a: 'Merck' }, { q: 'Expiry', a: '2027' }], maybe: true }, { do: 'click', on: 'Store' });
+    ok('told and stored', /no field matched: "Expiry"/.test(after.s) && /Merck/.test(await js('out.textContent')), after.s);
   }],
 ];
