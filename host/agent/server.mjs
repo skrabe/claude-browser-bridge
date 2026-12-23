@@ -418,9 +418,27 @@ const bringUp = async (host, target) => {
     return false;
   }
 };
+const behindDialog = async () => {
+  const open = await page().hands('openDialog').catch(() => null);
+  if (!open) return '';
+  return `; ${open.title ? `the dialog ${J(open.title)}` : 'a dialog or menu'} is open and covers the page${open.buttons.length ? ` (buttons: ${open.buttons.join(', ')}${open.more ? `, ${open.more} more` : ''})` : ''}`;
+};
+const unknownPlace = async where => {
+  if (!where || (await page().hands('isPlace', where).catch(() => true)) || (await page().eachFrame('isPlace', where).catch(() => [])).includes(true)) return '';
+  const name = typeof where === 'string' ? where : where.text;
+  return name && !PLACES.test(name) ? `: nothing here is called ${J(name)}, so leave "in" out or name a heading, section or dialog` : `: there is no ${typeof where === 'string' ? where : say(where)} here`;
+};
+const closest = async see => {
+  const lines = await page().hands('closestText', see).catch(() => []);
+  return lines.length ? `. Closest text on the page: ${lines.map(line => J(line)).join(', ')}` : '';
+};
+const missed = async see => {
+  const near = await closest(see);
+  return near || typeof see === 'string' || see.gone || !(see.role || see.near || see.in || see.css) ? near : behindDialog();
+};
 const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {}) => {
   let begun = awake();
-  const target = targetOf(on) && { ...targetOf(on), ...(idle && { area: true }), ...(maybe && { picky: true }) };
+  const target = targetOf(on) && { ...targetOf(on), ...(idle && { area: true }), ...(maybe && { picky: true }), ...(act === 'click' && context.typed?.size && { typed: [...context.typed] }) };
   if (!target) throw new Surprise('this step needs a target in "on"');
   let end = awake() + (secs ?? (maybe ? 1.2 : 5)) * 1000;
   const patience = awake() + Math.min((secs ?? 1.5) * 1000, 5000);
@@ -460,9 +478,12 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
       await page().learn();
       continue;
     }
-    if (found.n === 1 && (idle || asleep || !found.disabled) && (target.id || before === found.id || found.still >= 45)) return found.id;
+    if (found.n === 1 && (idle || asleep || !found.disabled) && (target.id || before === found.id || found.still >= 45)) {
+      if (found.guess) context.log.push(found.guess);
+      return found.id;
+    }
     if (found.n > 1 && maybe && found.rank >= 3 && before === 'many') return null;
-    if (found.n > 1 && before === 'many') throw Object.assign(new Surprise(`${found.n} controls match ${say(target)}. Nothing was clicked. Say which one:\n${found.list.join('\n')}`), { choices: found.list.map(line => /\[((?:f\d+)?e\d+)\]/.exec(line)?.[1]).filter(Boolean) });
+    if (found.n > 1 && before === 'many') throw Object.assign(new Surprise(`${found.n} ${found.guess ? 'unmarked blocks' : 'controls'} match ${say(target)}. Nothing was clicked. Say which one:\n${found.list.join('\n')}`), { choices: found.list.map(line => /\[((?:f\d+)?e\d+)\]/.exec(line)?.[1]).filter(Boolean) });
     before = found.n > 1 ? 'many' : found.id;
     await interrupts(context);
     if (!found.n && !maybe && !target.id && revealed < 10 && awake() - begun > (revealed ? 120 : 350) && (revealed || found.still > 120)) {
@@ -495,7 +516,8 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
       if (turned) await page().hands('turnOffered', target.role, true).catch(() => {});
       if (hidden) throw new Surprise(`${say(target)} is on the page but not shown${hidden.n > 1 ? `, in ${hidden.n} places${hidden.places.length ? ' (' + hidden.places.join('; ') + ')' : ''}: say which one with near` : ', also not when the mouse is over its place'}${hidden.opener ? `. It is probably opened by ${hidden.opener}` : ''}`);
       const like = await page().hands('similar', target);
-      throw new Surprise(`no ${say(target)} appeared${like.length ? '. Closest:\n' + like.join('\n') : ''}`);
+      const dialog = await behindDialog();
+      throw new Surprise(`no ${say(target)} appeared${dialog || (await unknownPlace(target.in))}${like.length ? '. Closest:\n' + like.join('\n') : ''}`);
     }
     await wait(70);
   }
@@ -716,7 +738,7 @@ const logic = {
     }
     const seen = await until(step.see, step.secs || (step.maybe ? 2 : 10), !!step.secs);
     if (!seen && step.maybe) context.log.push(`did not see ${J(step.see)}`);
-    else if (!seen) throw new Surprise(`${J(step.see)} did not happen${step.secs ? ` in ${step.secs}s` : ', and the page has stopped changing'}`);
+    else if (!seen) throw new Surprise(`${J(step.see)} did not happen${step.secs ? ` in ${step.secs}s` : ', and the page has stopped changing'}${await missed(step.see)}`);
   },
   async expect(step, context) {
     if (await until(step.see, step.secs || 2)) return;
@@ -724,7 +746,7 @@ const logic = {
     const words = typeof step.see === 'string' ? step.see : !step.see.gone && !step.see.role && !step.see.near && !step.see.in && step.see.text;
     const fields = words ? await page().hands('inField', words).catch(() => []) : [];
     if (fields.length) throw new Surprise(`expected ${J(step.see)}, but it stands only in a field: ${fields.join(', ')}. To check a field: {do:"expect", see:{text:${J(words)}, in:"its id"}}, or read it`);
-    throw new Surprise(step.see?.gone ? `${J({ ...step.see, gone: undefined })} should be gone but is still there` : `expected ${J(step.see)} but it is not there`);
+    throw new Surprise(step.see?.gone ? `${J({ ...step.see, gone: undefined })} should be gone but is still there` : `expected ${J(step.see)} but it is not there${await missed(step.see)}`);
   },
   async form(step, context) {
     const mine = task();
