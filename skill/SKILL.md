@@ -18,7 +18,7 @@ These are the user's own tabs, cookies and sessions. If another tool's login has
 
 ## Working
 
-`open` shows a page. `act` runs a plan and returns what changed. A plan is worth writing long: every step waits for the page, and the plan stops by itself when something is not as you expected, tells you where, and keeps the rest.
+`open` shows a page. `act` runs a plan and returns the screen it ends on, or only what changed if the page is the same. A plan is worth writing long: every step waits for the page, and the plan stops by itself when something is not as you expected, tells you where, and keeps the rest.
 
 ```json
 {"goal": "add {tag: VIP} to {customer: Ana Horvat}", "url": "https://crm.example.com"}
@@ -28,13 +28,22 @@ These are the user's own tabs, cookies and sessions. If another tool's login has
   {"do": "click", "on": {"text": "Ana Horvat", "role": "link"}},
   {"do": "form", "in": "dialog", "answers": [{"q": "tag", "a": "VIP"}, {"q": "note", "a": "asked by phone"}]},
   {"do": "click", "on": {"text": "Save", "role": "button"}},
-  {"do": "expect", "see": "Saved"},
-  {"do": "read", "on": {"role": "row", "text": "VIP"}, "as": "result"}
+  {"do": "expect", "see": "Saved"}
 ]}
+
+{"steps": [{"do": "each", "of": ["#48", "#21"], "then": [
+  {"do": "click", "on": {"text": "$it"}},
+  {"do": "click", "on": "Close issue"},
+  {"do": "expect", "see": "Reopen issue"},
+  {"do": "back"}
+]}]}
 
 {"steps": [{"do": "tabs", "on": {"role": "link", "in": "main"}, "max": 8, "then": [{"do": "read", "on": "table"}]}]}
 ```
 
+- The same steps on several things are one `each`: `of` for things you name, `on` for every match on the page. `tabs` does it for several pages side by side.
+- A reply ends with the screen and its ids, so finish a plan with `read` only for text that is off screen or a long table.
+- To pick from any dropdown or suggestion list use `select`; it names the options when none fits.
 - A `goal` with the changing parts in braces lets a job that worked be offered as a ready routine next time.
 - When several jobs or subagents run at once, each opens its own tab and names it with `tab` in every call.
 - On localhost each reply carries errors, requests and layout faults by itself. `help` inside `act` explains the developer steps and the rare ones.
