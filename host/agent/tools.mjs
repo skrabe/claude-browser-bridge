@@ -12,18 +12,19 @@ It waits up to secs (5) for exactly ONE match. None: the plan stops and shows th
 const STEPS = `One line per step. maybe:true on a step carries on if it can't be done.
 click {on, double, button:"right"}
 type {on, text, enter, append}: replaces the value; append adds at the end; without on it goes in at the cursor. Dates in any clear form, also into date pickers and day, month and year boxes; "3 May 2027 to 9 May 2027" fills a range. In a spreadsheet click the first cell, then type the whole block with tabs and newlines.
-select {on, text}: any list, custom dropdown or field with suggestions: opens it or types, picks, and names the options if none fits.
+select {on, text}: any list, custom dropdown, group of radio buttons or field with suggestions: opens it or types, picks, and names the options if none fits.
 check {on, to:false}: checkbox or switch; ends up on, or off with to:false.
 form {answers:[{q, a}], in}: many controls at once, whatever their kind (a:"yes"/"no" for boxes). q is the label, key words of it ("surname|last name") or an id; what is already right is left alone. With next:"Save and continue", until:"Review" it goes on page after page: put in every fact you hold, unused answers cost nothing and a missing one costs a round trip. It opens follow-up questions and stops only for a question it has no answer to, a page error, or until. It never presses a final submit unless that is your next.
 press {key:"Control+k", on, times}
 read {on, as, links, max}: all text of "main", "table", a row or a section, also off screen; rows as lines with cells split by |, and field values. links:true adds addresses, max = characters (6000). Without on: what changed on screen since the last read, so you can open things one after another and read each. {{name}} in a later step inserts what read stored as "name".
+look {see}, find {queries}: the tools of that name, inside a plan.
 expect {see}: stops the plan unless it is there. wait {see, secs}: for what arrives later on its own; gives up once the page is at rest, secs makes it wait longer.
 goto {url}, back, forward, reload, tab {tab | url}
 scroll {on, pages (negative = up), sideways | to:"top"|"end"|"left"|"right"}, hover {on}
 drag {on, onto | by:[dx,dy] pixels, or by:[[dx,dy],...] for a freehand path}; from is where it starts, at the drop point inside onto.
 upload {on, files}: a file field, a button that opens the file chooser, or an area to drop files on.
 save {on: a link or picture, or url, as:"name.jpg"}: downloads that file; without either, the file this tab shows.
-dialog {accept, text, see}: answers the box the browser itself shows (alert, confirm, prompt, "Leave site?") after the step before it: click Delete, dialog {see:"Delete", accept:true}. see = words that must be in it. A box you did not plan for stops the plan.
+dialog {accept, text, see}: answers the box the browser itself shows (alert, confirm, prompt, "Leave site?") after the step before it: click Delete, dialog {see:"Delete", accept:true}. see = words that must be in it. A box you did not plan for stops the plan. A dialog the page draws is no such box: click {text:"Delete", in:"dialog"}.
 at:[across, down] (0 to 1, or pixels from its top left corner) aims click and hover inside a canvas, map or video, whose picture the reply then shows; without on it is a point of the window, in pixels of the screenshot. In a PDF click and type take at instead of on.
 
 Loops and choices
@@ -66,14 +67,14 @@ const nested = { type: 'array', items: { type: 'object' } };
 const step = {
   type: 'object',
   properties: {
-    do: { type: 'string', description: STEPS, enum: ['click', 'type', 'select', 'check', 'press', 'hover', 'drag', 'upload', 'save', 'scroll', 'goto', 'tab', 'back', 'forward', 'wait', 'expect', 'if', 'first_of', 'each', 'repeat', 'read', 'form', 'tabs', 'handoff', 'learn', 'dialog', 'js', 'requests', 'inspect', 'measure', 'audit', 'device', 'console', 'reload', 'help', ...RARE] },
+    do: { type: 'string', description: STEPS, enum: ['click', 'type', 'select', 'check', 'press', 'hover', 'drag', 'upload', 'save', 'scroll', 'goto', 'tab', 'back', 'forward', 'wait', 'expect', 'if', 'first_of', 'each', 'repeat', 'read', 'look', 'find', 'form', 'tabs', 'handoff', 'learn', 'dialog', 'js', 'requests', 'inspect', 'measure', 'audit', 'device', 'console', 'reload', 'help', ...RARE] },
     on: target,
     text: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }, enter: { type: 'boolean' }, append: { type: 'boolean' }, to: { description: 'check: true or false. scroll: "top", "end", "left" or "right"', anyOf: [{ type: 'boolean' }, { type: 'string' }] }, sideways: { type: 'boolean' }, key: { type: 'string' }, times: { type: 'integer' }, url: { type: 'string' }, tab: { type: 'string' }, pages: { type: 'number' },
     maybe: { type: 'boolean' }, accept: { type: 'boolean' }, secs: { type: 'number' },
     see: { description: 'Text on the page, or {text, role, near, in, is, css, url, title, gone}', anyOf: [{ type: 'string' }, { type: 'object' }] },
     then: nested, of: { type: 'array', items: either }, else: nested, cases: nested, max: { type: 'integer' },
     onto: either, by: { type: 'array', items: { anyOf: [{ type: 'number' }, { type: 'array', items: { type: 'number' } }] } }, from: { type: 'array', items: { type: 'number' } }, at: { type: 'array', items: { type: 'number' } }, double: { type: 'boolean' }, button: { type: 'string', enum: ['left', 'right', 'middle'] },
-    files: { type: 'array', items: { type: 'string' } }, force: { type: 'boolean' }, again: { type: 'boolean' }, code: { type: 'string' },
+    files: { type: 'array', items: { type: 'string' } }, queries: { type: 'array', items: { type: 'string' } }, force: { type: 'boolean' }, again: { type: 'boolean' }, code: { type: 'string' },
     answers: { type: 'array', items: { type: 'object', properties: { q: { type: 'string' }, a: { type: 'string' } }, required: ['q', 'a'] } }, in: either, next: either, until: either, as: { type: 'string' }, urls: { type: 'array', items: either }, keep: { type: 'boolean' }, links: { type: 'boolean' }, ask: { type: 'string' },
     css: { type: 'string' }, width: { type: 'integer' }, dark: { type: 'boolean' }, network: { type: 'string' }, cpu: { type: 'number' }, reset: { type: 'boolean' }, full: { type: 'boolean' }, about: { type: 'array', items: { type: 'string' } },
     ...Object.fromEntries(['name', 'with', 'before', 'after', 'caret', 'method', 'reason', 'routine'].map(name => [name, { type: 'string' }])), value: { type: 'string' }, args: { anyOf: [{ type: 'object' }, { type: 'array', items: { anyOf: [{ type: 'object' }, { type: 'string' }, { type: 'number' }] } }] }, params: { type: 'object' }, set: { type: 'object' }, headers: { type: 'object' }, body: { anyOf: [{ type: 'object' }, { type: 'string' }, { type: 'array', items: { type: 'object' } }] }, status: { type: 'integer' }, delay: { type: 'integer' }, fail: { type: 'boolean' }, clear: { type: 'boolean' }, save: { type: 'boolean' }, all: { type: 'boolean' }, hard: { type: 'boolean' }, kinds: { type: 'array', items: { type: 'string' } }, styles: { type: 'array', items: { type: 'string' } }, events: { type: 'array', items: { type: 'string' } }, fields: { type: 'array', items: { type: 'object' } }, submit: { type: 'object' }, file: { anyOf: [{ type: 'string' }, { type: 'boolean' }] },

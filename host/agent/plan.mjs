@@ -43,6 +43,14 @@ const settled = (given, names) => {
     step[key] = idIn(step[key]);
     if (/^(on|see|until)$/.test(key) && step[key] && typeof step[key] === 'object' && !Array.isArray(step[key])) step = lifted(step, key);
   }
+  if (step.do === 'find' && step.queries === undefined) for (const name of ['query', 'text', 'on', 'see']) if (step[name] !== undefined) {
+    const words = [].concat(step[name]).map(each => each?.text ?? each).filter(each => typeof each === 'string' && each.trim());
+    if (!words.length) continue;
+    step.queries = words;
+    delete step[name];
+    break;
+  }
+  if (step.do === 'find' && step.queries !== undefined) step.queries = [].concat(step.queries);
   if (step.do === 'each' && step.of === undefined && Array.isArray(step.on)) {
     step.of = step.on;
     delete step.on;
@@ -89,7 +97,7 @@ const CONDITION = new Set(['text', 'role', 'near', 'id', 'is', 'in', 'css', 'url
 const STEP = TOOLS.find(tool => tool.name === 'act').inputSchema.properties.steps.items.properties;
 const SETTINGS = new Set(Object.keys(STEP));
 const KINDS = new Set(STEP.do.enum);
-const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['then'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
+const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['then'], find: ['queries'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
 export const conditionOf = value => {
   if (typeof value !== 'object' || !value) return typeof value === 'string' && value.trim() ? value : wrongCondition(value);
   const { see, on, not, maybe, secs, ...given } = value;
