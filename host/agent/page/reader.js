@@ -2805,6 +2805,7 @@
         return entry.record.id;
       },
       atSpot,
+      stateOf,
       sameSpot,
       stoodBeside: (element, record) => {
         const other = store.byElement.get(element);

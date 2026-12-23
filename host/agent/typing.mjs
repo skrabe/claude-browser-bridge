@@ -61,6 +61,16 @@ export const createTyping = ({ page, Surprise, stillness, interrupts, pressSafel
         await page().type(String(each));
         await search(16);
         typed.heard = (await page().handsOn(id, 'changes')) !== typed.changes;
+        const words = String(each).trim().split(/\s+/);
+        const shorter = typed.heard ? [words.slice(0, 2).join(' '), words[0]].filter((query, at) => query.length > 2 && words.length > 2 - at) : [];
+        for (const query of shorter) {
+          if (option || (await page().handsOn(id, 'optionNames', id)).length) break;
+          await page().handsOn(id, 'focus', id);
+          await page().chord('Control+a');
+          await page().type(query);
+          await search(16);
+          if (option) context.log.push(`the search found nothing for "${each}" as a whole, so it was looked up with "${query}"`);
+        }
       }
       if (!option && !(await page().handsOn(id, 'optionNames', id)).length) {
         await pressSafely(id, context);

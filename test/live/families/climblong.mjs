@@ -13,7 +13,22 @@ export const pages = {
   mirror: `<title>Mirror</title><header><input aria-label="Search people" id=a></header><main><input aria-label="Search people" id=b><p id=out></p></main><script>const all = [a, b]; all.forEach(x => x.addEventListener('input', () => { if (x === a) { b.value += a.value; a.value = ''; b.focus(); } out.textContent = b.value; }));</script>`,
 };
 pages.kinds = `<title>Kinds</title><table><tr><th>Kind</th><th>Template</th><th></th></tr>${[['Office', 'Annual'], ['Call', 'Call Follow-Up'], ['Follow-Up', 'None']].map(([kind, form]) => `<tr><td>${kind}</td><td>${form}</td><td><button onclick="out.textContent='${kind}';setTimeout(() => out.textContent='', 700)">Edit</button></td></tr>`).join('')}</table><p id=out></p>`;
+pages.states = `<title>States</title><main><h1>Text</h1><div>Align <button class=on>Left</button><button>Right</button></div><div>Line <button title=Underline aria-label=Underline>Ab</button></div><div>Tabs <span role=tab aria-selected=true tabindex=0>One</span> <span role=tab tabindex=0>Two</span></div><button disabled>Save</button></main><style>.on{background:#ddd}</style><script>document.querySelector('.on').className = 'btn active'</script>`;
+pages.pharmacy = `<title>Pharmacy</title><label>Medicine <input id=q placeholder="Search medicines"></label><div id=l></div><p id=out></p><script>
+  const all = ['Gabapentin 100mg capsule', 'Gabapentin 300mg capsule', 'Gabapentin 600mg tablet'];
+  q.addEventListener('input', () => { const has = q.value.trim(); l.innerHTML = has && !/\\d/.test(has) ? all.filter(x => x.toLowerCase().startsWith(has.toLowerCase())).map(x => '<div role=option style="cursor:pointer">' + x + '</div>').join('') : '<i></i>'; });
+  l.addEventListener('click', e => { q.value = e.target.textContent; out.textContent = q.value; l.innerHTML = ''; });</script>`;
 export const cases = [
+  ['a read tells which button is active and what a sign stands for', 'states', async ({ act, ok }) => {
+    const reply = await act({ do: 'read', on: 'main' });
+    ok('states', /\] \(active\) Left \[e\d+\] Right/.test(reply.s) && /\] Underline Ab/.test(reply.s) && /\] \(selected\) One/.test(reply.s) && /\] \(disabled\) Save/.test(reply.s), reply.s);
+  }],
+  ['a search that knows only shorter words still finds the whole name', 'pharmacy', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'select', on: 'Medicine', text: 'Gabapentin 300mg capsule' });
+    ok('picked', /Plan finished/.test(reply.s) && /looked up with "Gabapentin"/.test(reply.s) && (await js('out.textContent')) === 'Gabapentin 300mg capsule', reply.s);
+    const none = await act({ do: 'select', on: 'Medicine', text: 'Gabapentin 900mg capsule' });
+    ok('else it lists them', /Stopped/.test(none.s) && /Gabapentin 100mg capsule \| /.test(none.s), none.s);
+  }],
   ['near takes the row whose cell is exactly that', 'kinds', async ({ act, ok }) => {
     const reply = await act({ do: 'click', on: { text: 'Edit', role: 'button', near: 'Follow-Up' } }, { do: 'expect', see: 'Follow-Up', role: 'row' }, { do: 'read', on: 'body', as: 'all' }, { do: 'wait', see: { text: 'Follow-Up', css: '#out' }, gone: true });
     ok('ran', /Plan finished/.test(reply.s) && /\n +Follow-Up\n?/.test(reply.s) && !/means nothing/.test(reply.s), reply.s);
