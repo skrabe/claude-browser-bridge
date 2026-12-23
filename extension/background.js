@@ -365,16 +365,6 @@ function rawCmd(dbg, method, params = {}) {
   });
 }
 
-// ---- stealth: our own JS world ----
-//
-// The Runtime domain is the loudest thing a CDP client can turn on. With it enabled, every
-// console.* call on the page is serialized for the debugger — which reads getters on the logged
-// objects (the classic "is a debugger listening" bait) and makes logging a large object measurably
-// slower. So Runtime is never enabled. Instead every evaluation runs in an isolated world: a
-// separate JS global over the same DOM, created per frame with Page.createIsolatedWorld. Page
-// scripts cannot see anything we define there, and we get a stable contextId without the
-// executionContextCreated events Runtime.enable would have given us.
-//
 // A world dies with its document. Its id is cached per (session, frame) and re-created on demand;
 // a stale id is detected from the error and retried once.
 const WORLD = 'cbb';
@@ -502,8 +492,6 @@ function attach(tabId) {
       isAgentTab(tabId).then((own) => own && saveHere(tabId)).catch(() => {});
       rawCmd({ tabId }, 'Page.getFrameTree').then((r) => { s.topFrameId = r?.frameTree?.frame?.id; s.empty = /^(about:blank)?$/.test(r?.frameTree?.frame?.url ?? '-'); }).catch(() => {});
       try {
-        // No Runtime here — see "stealth: our own JS world". Log carries network and
-        // intervention errors without serializing the page's own console calls.
         for (const d of ['Page', 'DOM', 'Accessibility', 'Network', 'Log']) {
           await cmd(tabId, d + '.enable').catch(() => {});
         }
@@ -2001,13 +1989,11 @@ async function dispatch(method, p) {
     case 'getUserTabs': {
       const list = await chrome.tabs.query({});
       const out = [];
+      const titles = new Map((await chrome.tabGroups.query({}).catch(() => [])).map(each => [each.id, each.title]));
       for (const t of list) {
         if (t.id == null) continue;
         if (t.url && PRIVILEGED_URL.test(t.url)) continue; // hide browser/extension pages (incl. the credential popup)
-        let group = null;
-        if (t.groupId != null && t.groupId !== -1) {
-          try { group = (await chrome.tabGroups.get(t.groupId)).title || null; } catch {}
-        }
+        const group = titles.get(t.groupId) || null;
         const [owner, busy] = ownerOf(t.id);
         out.push({ id: t.id, title: t.title, url: t.url, ...(owner && owner !== p.agent && !busy.ended ? { agent: busy.name } : {}), windowId: t.windowId, active: t.active, front: t.active && t.windowId === windowNow, lastAccessed: t.lastAccessed, tabGroup: group });
       }
@@ -2350,7 +2336,7 @@ async function dispatch(method, p) {
       let grouped = null;
       if (p.group && p.agent) {
         grouped = await groupTab(tab.id, p.agent, String(p.group)).then(() => String(p.group), () => null);
-      } else if (p.group) { // put the tab in a topic group — reuse an existing group of that name, else create one
+      } else if (p.group) {
         try {
           const existing = (await chrome.tabGroups.query({ windowId: tab.windowId })).filter(each => each.title === String(p.group) || [...handoffs.values()].some(hand => hand.groupId === each.id && hand.title === String(p.group)));
           if (existing && existing.length) { await chrome.tabs.group({ tabIds: [tab.id], groupId: existing[0].id }); grouped = String(p.group); }
@@ -2954,8 +2940,8 @@ async function dispatch(method, p) {
     }
 
     case 'readConsole': {
-      // The page's own console.* calls need the Runtime domain, which pages can detect (see
-      // "stealth: our own JS world"). So it is switched on here, for this tab, only once someone
+      // The page's own console.* calls need the Runtime domain, which pages can detect.
+      // So it is switched on here, for this tab, only once someone
       // actually asks — network/intervention errors from the Log domain are captured regardless.
       await need(p.tabId);
       const s = st(p.tabId);
@@ -3587,9 +3573,6 @@ chrome.debugger.onEvent.addListener((source, cdpMethod, cdpParams) => {
       else if (s.challengeHint) s.challengeHint = null;
     }
   } else if (cdpMethod === 'Page.javascriptDialogOpening') {
-    // A dialog freezes the page's CDP — record it so the agent sees it in the status header and can
-    // clear it (dialog_handle). beforeunload we auto-accept when the agent itself navigates; after a
-    // click it stays open, since leaving would drop what was typed.
     s.dialog = { type: cdpParams.type, message: cdpParams.message, defaultPrompt: cdpParams.defaultPrompt };
     if (cdpParams.type !== 'beforeunload' && dialogOpened(s, tabId, cdpParams)) s.dialog = null;
     else if (cdpParams.type === 'beforeunload' && (Date.now() - (s.leavingTs || 0) < 10000 || !ownerOf(tabId)[0])) { cmd(tabId, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); s.dialog = null; }

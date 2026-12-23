@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { wait } from './page.mjs';
-import { isLocal, isMine, forgetMaps, pathOf, place, framesIn, traceText } from './frames.mjs';
+import { callOf, wait } from './page.mjs';
+import { isMine, forgetMaps, pathOf, place, framesIn, traceText } from './frames.mjs';
 import { GUIDE, guide } from './guide.mjs';
 import { ownFolder, withoutPasswords } from './vault.mjs';
+import { tidy as flat } from './text.mjs';
 
 const J = JSON.stringify;
 const SCRIPT = fs.readFileSync(new URL('./page/devpage.js', import.meta.url), 'utf8') + '\n//# sourceURL=page-developer.js';
@@ -21,7 +22,6 @@ const LINES = {
   offline: [true, 0, 0, 0], 'slow 3g': [false, 50000, 50000, 2000], 'fast 3g': [false, 180000, 84375, 562.5], 'slow 4g': [false, 180000, 84375, 562.5], 'fast 4g': [false, 450000, 337500, 75], none: [false, -1, -1, 0],
 };
 const clip = (text, size) => (text.length > size ? text.slice(0, size) + `… (${text.length - size} more characters)` : text);
-const flat = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 const number = value => Math.round(value).toLocaleString('en');
 const shelf = path.join(os.tmpdir(), `browser-files-${os.userInfo().username}`);
 const written = new Set();
@@ -47,7 +47,7 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
     throw new Surprise(text);
   };
   const inPage = async (page, name, ...args) => {
-    const call = `pageDev.${name}(${args.map(arg => (arg === undefined ? 'undefined' : J(arg))).join(',')})`;
+    const call = callOf('pageDev', name, args);
     if (!(await page.run('!!globalThis.pageDev'))) await page.run(`(() => {\n${SCRIPT}\n})()`);
     return page.run(call);
   };
@@ -608,7 +608,7 @@ export const createDev = ({ link, Surprise, unmarked, runSteps, resolve }) => {
     help: (page, step) => guide(step.about || step.text || step.name),
   };
   return {
-    begin, active, mark, report, steps, inPage, isLocal,
+    begin, active, mark, report, steps, inPage,
     async heard(page, step) {
       if (!active(page) || !step) return false;
       const { log, requests } = await logOf(page, { after: step.sequence });

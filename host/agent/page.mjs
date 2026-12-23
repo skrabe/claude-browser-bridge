@@ -2,7 +2,7 @@ import { rhythm } from './rhythm.mjs';
 import { canStepAside, stepAside, comeBack } from './aside.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { awake, coded } from './link.mjs';
+import { awake, coded, ifUnknown, wait } from './link.mjs';
 
 const read = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
 const SOURCE = read('./page/reader.js') + '\n;' + read('./page/hands.js') + '\n//# sourceURL=page-reader.js';
@@ -15,7 +15,8 @@ const LISTENER_KINDS = {
 const MOVED = /Cannot find context|context was destroyed|navigated or closed|Cannot find default execution context|uniqueContextId not found|No frame with given id|Frame with the given id|frame.*(not found|detached)|session with given id|session is gone|Detached while handling/i;
 
 const J = JSON.stringify;
-export const wait = ms => new Promise(done => setTimeout(done, ms));
+export { wait };
+export const callOf = (holder, name, args) => `${holder}.${name}(${args.map(arg => (arg === undefined ? 'undefined' : J(arg))).join(',')})`;
 const between = (low, high) => low + Math.random() * (high - low);
 
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Backspace: 8, Delete: 46, ' ': 32, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
@@ -155,10 +156,7 @@ export function createPage({ link, tabId, ids }) {
   };
   const mend = async () => {
     if (link.epoch() !== epoch) return { code: 'restarted' };
-    const was = await link.call('mend', { tabId }, { limit: 9000 }).catch(error => {
-      if (/unknown method/.test(error.message)) return {};
-      throw error;
-    });
+    const was = await link.call('mend', { tabId }, { limit: 9000 }).catch(ifUnknown);
     if (link.epoch() !== epoch) return { code: 'restarted' };
     if (was.code === 'closed') return was;
     const before = broken;
@@ -285,7 +283,7 @@ export function createPage({ link, tabId, ids }) {
     return none ? undefined : value;
   };
   const run = expression => surviving(async () => counted(await mainWorld(), expression));
-  const hands = (name, ...args) => run(`pageHands.${name}(${args.map(arg => (arg === undefined ? 'undefined' : J(arg))).join(',')})`);
+  const hands = (name, ...args) => run(callOf('pageHands', name, args));
   const worldOf = id => {
     const prefix = /^(f\d+)e/.exec(id)?.[1];
     if (!prefix) return null;
@@ -296,7 +294,7 @@ export function createPage({ link, tabId, ids }) {
   const handsOn = async (id, name, ...args) => {
     const world = worldOf(id);
     if (!world) return hands(name, ...args);
-    return counted(world, `pageHands.${name}(${args.map(arg => (arg === undefined ? 'undefined' : J(arg))).join(',')})`).catch(error => {
+    return counted(world, callOf('pageHands', name, args)).catch(error => {
       if (error.fromPage || !MOVED.test(error.message)) throw error;
       dropWorld(world);
       throw Object.assign(new Error(`${id} is gone from the page: its frame loaded another page`), { fromPage: true });
@@ -442,6 +440,11 @@ export function createPage({ link, tabId, ids }) {
     await learnListeners(world);
   };
 
+  const frameAt = async (world, index) => {
+    const owner = await rawEvaluate(world, `pageReader.frameElement(${index})`, { returnByValue: false });
+    const { node } = await cdp('DOM.describeNode', { objectId: owner.objectId, depth: 0 }, world.session);
+    return node.frameId;
+  };
   const readFrame = async (world, options, depth = 0) => {
     await study(world);
     let answer = await counted(world, `pageReader.read(${J(options)})`);
@@ -452,12 +455,11 @@ export function createPage({ link, tabId, ids }) {
     await Promise.all(answer.waiting.map(async ({ frame: index, clip, origin }) => {
       if (depth > 3) return;
       try {
-        const owner = await rawEvaluate(world, `pageReader.frameElement(${index})`, { returnByValue: false });
-        const { node } = await cdp('DOM.describeNode', { objectId: owner.objectId, depth: 0 }, world.session);
-        if (!node.frameId) return;
+        const frameId = await frameAt(world, index);
+        if (!frameId) return;
         let child;
         for (let attempt = 0; !child; attempt++) {
-          const inner = await openWorld(node.frameId, frameSessions.get(node.frameId) || world.session);
+          const inner = await openWorld(frameId, frameSessions.get(frameId) || world.session);
           child = await readFrame(inner, { ...options, clip, linesOnly: true }, depth + 1).catch(async error => {
             if (error.fromPage || attempt >= 8 || !MOVED.test(error.message)) throw error;
             dropWorld(inner);
@@ -474,6 +476,7 @@ export function createPage({ link, tabId, ids }) {
     }));
     answer = await counted(world, `pageReader.finish(${J(children)})`);
     Object.assign(answer.ids, childIds);
+    answer.framed = true;
     return answer;
   };
   const readPage = (options = {}) => surviving(async () => readFrame(await mainWorld(), options));
@@ -516,9 +519,8 @@ export function createPage({ link, tabId, ids }) {
     if (depth === 0) await refreshFrames().catch(() => {});
     await Promise.all(waiting.map(async ({ frame: index }) => {
       try {
-        const owner = await rawEvaluate(world, `pageReader.frameElement(${index})`, { returnByValue: false });
-        const { node } = await cdp('DOM.describeNode', { objectId: owner.objectId, depth: 0 }, world.session);
-        if (node.frameId) await openInner(await openWorld(node.frameId, frameSessions.get(node.frameId) || world.session), depth + 1);
+        const frameId = await frameAt(world, index);
+        if (frameId) await openInner(await openWorld(frameId, frameSessions.get(frameId) || world.session), depth + 1);
       } catch {}
     }));
   };
@@ -869,6 +871,17 @@ export function createPage({ link, tabId, ids }) {
     hovering = true;
   };
   const seenSince = async (after, method) => (await link.call('cdpEvents', { tabId, afterSequence: after.seq, limit: 20, methods: [method] })).events.at(-1)?.params;
+  const follow = async (move, [x, y], where, path, aim) => {
+    if (path) for (const [across, down] of path) await move(x + across, y + down, path.length > 2 ? 5 : 14);
+    else for (let round = 0; round < 12; round++) {
+      const goal = await aim(round);
+      const [nowX, nowY] = where();
+      const far = Math.hypot(goal.x - nowX, goal.y - nowY);
+      if (round && far < 3 && !goal.scrolled) break;
+      await move(goal.x, goal.y, round && far < 60 ? 3 : 14);
+      await wait(60);
+    }
+  };
   const swipe = async (id, { from, path, aim }) => {
     const [x, y] = await pointOf(id, from);
     let [nowX, nowY] = [x, y];
@@ -884,14 +897,7 @@ export function createPage({ link, tabId, ids }) {
     try {
       await touch('touchStart', [[x, y]]);
       await wait(between(60, 110));
-      if (path) for (const [across, down] of path) await move(x + across, y + down, path.length > 2 ? 5 : 14);
-      else for (let round = 0; round < 12; round++) {
-        const goal = await aim(round);
-        const far = Math.hypot(goal.x - nowX, goal.y - nowY);
-        if (round && far < 3 && !goal.scrolled) break;
-        await move(goal.x, goal.y, round && far < 60 ? 3 : 14);
-        await wait(60);
-      }
+      await follow(move, [x, y], () => [nowX, nowY], path, aim);
       await wait(between(30, 60));
       await touch('touchEnd', []);
       sending = null;
@@ -955,14 +961,7 @@ export function createPage({ link, tabId, ids }) {
         }
         if (carried) await carry('dragEnter', nowX, nowY);
       }
-      if (path) for (const [across, down] of path) await move(x + across, y + down, path.length > 2 ? 5 : 14);
-      else for (let round = 0; round < 12; round++) {
-        const goal = await aim(round);
-        const far = Math.hypot(goal.x - nowX, goal.y - nowY);
-        if (round && far < 3 && !goal.scrolled) break;
-        await move(goal.x, goal.y, round && far < 60 ? 3 : 14);
-        await wait(60);
-      }
+      await follow(move, [x, y], () => [nowX, nowY], path, aim);
       await wait(between(60, 110));
       if (carried) await carry('drop', nowX, nowY);
       await mouse('mouseReleased', nowX, nowY, { button: 'left', clickCount: 1 });
@@ -1383,7 +1382,7 @@ export function createPage({ link, tabId, ids }) {
   const mutationsInFrames = async () => (await eachFrame('changes')).join(',');
 
   return {
-    mend, arrival, title, doc: paperDoc, broken: () => broken, clear: () => (broken = null),
+    mend, arrival, title, doc: paperDoc, broken: () => broken,
     sending: () => sending, pressed: () => pressed, keysSent: () => keysSent, startStep: () => ((sending = null), (pressed = 0), (keysSent = 0)), epoch,
-    settleHome, wasEndless, paper, wake, rest, scrollBy, botCheck, mutationsInFrames, tabId, cdp, prepare, owns, run, hands, handsOn, eachFrame, eachOf, framesUnder, readPage, discover, learn, press, choose, hover, drag, slide, ready, pointOf, chord, type, paste, cursor, events, watchUser, stopWatching, userActions, screenshot, loaded, go, upload, forgetPointer: () => (pointer = null), dropAim, script, holdPrint, toPdf, back, warnedLeaving, pending, hearFrame, heard, listened, revive, reload, object, useFingers: on => (fingers = on), isPaper, shrunk: () => shrunk, stepOff, pressSpot, rollPaper };
+    settleHome, wasEndless, paper, wake, rest, scrollBy, botCheck, mutationsInFrames, tabId, cdp, prepare, owns, alone: () => worlds.size < 2, run, url: () => run('location.href'), mutations: () => run('pageReader.mutations()'), settle: (...limits) => run(`pageReader.settle(${limits.join(', ')})`), hands, handsOn, eachFrame, eachOf, framesUnder, readPage, discover, learn, press, choose, hover, drag, slide, ready, pointOf, chord, type, paste, cursor, events, watchUser, stopWatching, userActions, screenshot, loaded, go, upload, forgetPointer: () => (pointer = null), dropAim, script, holdPrint, toPdf, back, warnedLeaving, pending, hearFrame, heard, listened, revive, reload, object, useFingers: on => (fingers = on), isPaper, shrunk: () => shrunk, stepOff, pressSpot, rollPaper };
 }

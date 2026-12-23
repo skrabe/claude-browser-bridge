@@ -1,23 +1,18 @@
 import { SourceMap } from 'node:module';
+import { literal } from './text.mjs';
 
 const LOCAL = /^(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|.+\.(localhost|local|test|internal|lan))$/i;
 const MINE = /^(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0|.+\.(localhost|test))$/i;
-export const isMine = url => {
+const servedFrom = hosts => url => {
   try {
     const { protocol, hostname } = new URL(url);
-    return protocol === 'file:' || (/^https?:$/.test(protocol) && MINE.test(hostname));
+    return protocol === 'file:' || (/^https?:$/.test(protocol) && hosts.test(hostname));
   } catch {
     return false;
   }
 };
-export const isLocal = url => {
-  try {
-    const { protocol, hostname } = new URL(url);
-    return protocol === 'file:' || (/^https?:$/.test(protocol) && LOCAL.test(hostname));
-  } catch {
-    return false;
-  }
-};
+export const isMine = servedFrom(MINE);
+export const isLocal = servedFrom(LOCAL);
 const LIBRARY = /node_modules|\/\.vite\/deps\/|\/@vite\/|\/@react-refresh|\/_next\/static\/chunks\/(framework|main|webpack|polyfills)|webpack\/(bootstrap|runtime)|react-dom|^node:/;
 const maps = new Map();
 const text = async url => {
@@ -49,7 +44,7 @@ const evaluated = async (url, scripts) => {
   const mark = `//# sourceURL=${url}`;
   for (const script of (await scripts()).filter(isLocal).slice(-40).reverse()) {
     const code = await text(script).catch(() => '');
-    const at = code.search(new RegExp(mark.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\\\n|["\'`])'));
+    const at = code.search(new RegExp(literal(mark) + '(\\\\n|["\'`])'));
     if (at < 0) continue;
     const data = /sourceMappingURL=data:[^,]*;base64,([\w+/=]+)(?:\\n|\s)*$/.exec(code.slice(Math.max(0, code.lastIndexOf('sourceMappingURL=', at)), at))?.[1];
     return data ? readMap(JSON.parse(Buffer.from(data, 'base64').toString())) : null;

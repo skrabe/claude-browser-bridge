@@ -1,16 +1,21 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import { pack, reader, SOCKET } from './wire.mjs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { pack, reader, running, SOCKET } from './wire.mjs';
 
 const TICK = 200;
 const PATIENCE = 8000;
-const pause = ms => new Promise(done => setTimeout(done, ms));
+export { wait };
 export const coded = (code, text, more = {}) => Object.assign(new Error(text), { code }, more);
 
 let elapsed = 0;
 let ticked = performance.now();
 const watchers = new Set();
+export const ifUnknown = error => {
+  if (/unknown method/.test(error.message)) return {};
+  throw error;
+};
 export const awake = () => elapsed + Math.min(performance.now() - ticked, TICK * 2);
 setInterval(() => {
   elapsed = awake();
@@ -18,14 +23,7 @@ setInterval(() => {
   for (const watcher of watchers) watcher(elapsed);
 }, TICK).unref();
 
-const running = pid => {
-  try {
-    return process.kill(pid, 0);
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-const { version: WANTED } = JSON.parse(fs.readFileSync(new URL('../../extension/manifest.json', import.meta.url), 'utf8'));
+export const { version: WANTED } = JSON.parse(fs.readFileSync(new URL('../../extension/manifest.json', import.meta.url), 'utf8'));
 const major = version => +String(version || 0).split('.')[0];
 const RELOADED = SOCKET + '.reloaded';
 const mayReload = () => {
@@ -117,20 +115,14 @@ export function connect({ name = 'agent' } = {}) {
     for (;;) {
       try {
         const made = await plug();
-        const host = await send(made, 'hostInfo', {}, 2500).catch(error => {
-          if (/unknown method/.test(error.message)) return {};
-          throw error;
-        });
-        greeting = await send(made, 'hello', { name: title, owner: String(process.ppid) }, 3000).catch(error => {
-          if (/unknown method/.test(error.message)) return {};
-          throw error;
-        });
+        const host = await send(made, 'hostInfo', {}, 2500).catch(ifUnknown);
+        greeting = await send(made, 'hello', { name: title, owner: String(process.ppid) }, 3000).catch(ifUnknown);
         const { version = '', code } = await send(made, 'getInfo', {}, 3000);
         const apart = major(code) !== major(WANTED);
         if (code !== WANTED && (apart || host.clients === 1) && mayReload()) {
           await send(made, 'reloadExtension', {}, 3000).catch(() => {});
           made.destroy();
-          await pause(1500);
+          await wait(1500);
           began = awake();
           continue;
         }
@@ -150,7 +142,7 @@ export function connect({ name = 'agent' } = {}) {
         if (waited > (known && !alive ? 4500 : PATIENCE) || (known === null && waited > 5000)) {
           throw coded('off', known && !alive ? 'the browser was closed' : alive ? 'the browser runs, but its extension does not answer (it may be switched off or reloading)' : 'no browser is connected: it is not running, or its extension is switched off');
         }
-        await pause(120);
+        await wait(120);
       }
     }
   };
@@ -187,7 +179,7 @@ export function connect({ name = 'agent' } = {}) {
   const close = async () => {
     gone = true;
     if (!socket) return;
-    await Promise.race([send(socket, 'agentGone', { agent, now: true }, 1000).catch(() => {}), pause(700)]);
+    await Promise.race([send(socket, 'agentGone', { agent, now: true }, 1000).catch(() => {}), wait(700)]);
     socket?.destroy();
   };
   return { agent, call, close, epoch: () => epoch, generation: () => generation, fresh: () => (failure = null), greeting: () => greeting, rename: name => (title = name), tie: () => ready() };

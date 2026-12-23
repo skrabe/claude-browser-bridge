@@ -218,8 +218,10 @@ const keeper = {
     return { closed: true };
   },
   async setFront({ agent: id, tabId }) {
+    const known = agents.get(id);
+    const same = known && known.front === tabId && !known.ended && known.here;
     agentOf(id).front = tabId;
-    saveAgents();
+    if (!same) saveAgents();
     return {};
   },
   mend: mendTab,

@@ -2,16 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { scrub, store } from './vault.mjs';
+import { running } from './wire.mjs';
 
 const DIR = process.env.CBB_RECEIPTS || path.join(os.homedir(), '.claude-browser-bridge/receipts');
 const HOUR = 3_600_000;
-const running = pid => {
-  try {
-    return process.kill(pid, 0);
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
 const place = address => {
   try {
     const url = new URL(address);

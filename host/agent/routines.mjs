@@ -1,9 +1,10 @@
+import { literal, tidy, unmarked } from './text.mjs';
+
 const J = JSON.stringify;
 const ACTS = /^(click|type|select|check|press|goto|upload|drag|handoff|hover)$/;
 const LIMITS = { perSite: 12, steps: 60, blanks: 10, listed: 3, trail: 260 };
 const COMMON = new Set('a an and are as at be by for from how i in is it me my of on or our that the their this to us use what when where which who with you your then all each every it its into'.split(' '));
 
-const tidy = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 const low = text => tidy(text).toLowerCase();
 const stem = word => (word.length > 3 ? word.replace(/ies$/, 'y').replace(/(ing|ed|s)$/, '').replace(/e$/, '') : word);
 export const wordsOf = text => [...new Set((low(text).match(/[\p{L}\p{N}]+/gu) || []).filter(word => word.length > 1 && !COMMON.has(word)).map(stem))];
@@ -12,14 +13,14 @@ const NUMERIC = /\d{2}|@|[€$£]\s?\d|\d\s?[€$£%]/;
 
 const COMMON_NOUNS = /\b(notifications?|alerts?|settings?|emails?|updates?|digest|preferences?|details?|options?|payments?|accounts?|orders?|reports?|labels?|filters?|projects?|tasks?|issues?|files?|folders?|messages?|comments?|reviews?|status|priority|type|category|reply|style|font|size|page|list|view|mode|language|country|region|currency|address|name|date|time|team|group|members?|users?|customers?|clients?|invoices?|products?|items?|cart|checkout|shipping|billing|delivery|security|privacy|general|advanced|profile|new|add|edit|delete|remove|save|send|open|close|all|none|other|required|high|medium|low|normal|urgent|draft|archive|inbox|public|private|bold|regular|light|semi|weekly|daily|monthly|yearly|summary|review|set|stylistic)\b/i;
 const isPerson = text => PERSON.test(text) && !COMMON_NOUNS.test(text);
-export const isVocabulary = (text, role = '', ordinary = false) => {
+const isVocabulary = (text, role = '', ordinary = false) => {
   const plain = tidy(text);
   if (!plain || plain.length > 40 || NUMERIC.test(plain)) return false;
   if (/^(button|switch|tab|textbox|searchbox|spinbutton|date|slider|select|combobox|section)$/.test(role)) return true;
   if (/^(menuitem|link|checkbox|radio)$/.test(role)) return ordinary || !isPerson(plain);
   return plain.split(' ').length <= 4 && (ordinary || !isPerson(plain));
 };
-export const shapeOf = value => (/\d/.test(value) && tidy(value).length <= 24 ? tidy(value).replace(/\d/g, '0').replace(/\p{L}/gu, 'a') : '');
+const shapeOf = value => (/\d/.test(value) && tidy(value).length <= 24 ? tidy(value).replace(/\d/g, '0').replace(/\p{L}/gu, 'a') : '');
 
 const withNumbersMarked = goal => {
   const text = String(goal || '');
@@ -48,7 +49,7 @@ export const readGoal = given => {
   const template = walk(name => `{${name}}`);
   return { plain: tidy(plain).replace(/[{}]/g, ''), template: tidy(template), values };
 };
-export const blankName = text => low(text).replace(/\([^)]*\)/g, ' ').replace(/\be\.?g\.?.*$/, ' ').replace(/[^\p{L} ]+/gu, ' ').trim().split(/\s+/).slice(0, 3).join(' ').slice(0, 28).trim();
+const blankName = text => low(text).replace(/\([^)]*\)/g, ' ').replace(/\be\.?g\.?.*$/, ' ').replace(/[^\p{L} ]+/gu, ' ').trim().split(/\s+/).slice(0, 3).join(' ').slice(0, 28).trim();
 
 const SECRET_KEY = /token|key|sig|auth|sess|code|state|nonce|secret|pass|mail|user|name|hash|^(q|query|search|id|uid|s|k)$/i;
 const decoded = text => {
@@ -67,7 +68,7 @@ export const placeOf = address => {
   });
   return parts.join('/').replace(/\/+$/, '') || '/';
 };
-export const safeAddress = address => {
+const safeAddress = address => {
   const url = new URL(address);
   const place = placeOf(address);
   if (place.includes(':id')) return '';
@@ -86,7 +87,7 @@ const swap = (text, values) => {
   for (const [name, value] of Object.entries(values).filter(([, value]) => value).sort((a, b) => b[1].length - a[1].length)) {
     if (low(out) === low(value)) return `{${name}}`;
     if (value.length < 3) continue;
-    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}{])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}}])`, 'giu'), `{${name}}`);
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}{])${literal(value)}(?![\\p{L}\\p{N}}])`, 'giu'), `{${name}}`);
   }
   return out;
 };
@@ -316,7 +317,7 @@ export const distil = ({ goal, trail, start, values: given }) => {
   });
   if (!kept.partial) steps = withoutChecking(steps, marks, Object.entries(goalParts.values).filter(([, value]) => value).map(([name]) => name));
   const blanks = {};
-  for (const step of steps) for (const [, name] of J(step).matchAll(/\{([^{}":,]{1,40})\}/g)) blanks[name] = usual[name] ? '=' + usual[name] : shapes[name] || shapeOf(known()[name] || '');
+  for (const name of blanksIn(steps)) blanks[name] = usual[name] ? '=' + usual[name] : shapes[name] || shapeOf(known()[name] || '');
   for (const name of Object.keys(goalParts.values)) if (!(name in blanks)) data.push(goalParts.values[name]);
   const named = goalParts.template.replace(/\{([^{}]+)\}/g, (whole, name) => (name in blanks ? whole : name));
   const title = scrub(swap(named, auto), data) || 'job';
@@ -325,11 +326,12 @@ export const distil = ({ goal, trail, start, values: given }) => {
 
 const scrub = (text, data) => {
   let out = String(text).replace(/\S+@\S+/g, ' ').replace(/https?:\/\/\S+/g, ' ').replace(/["“][^"”]*["”]/g, ' ').replace(/(?<![\p{L}{])[\d.,:/-]*\d{2,}[\d.,:/-]*/gu, ' ');
-  for (const each of data) for (const word of tidy(each).split(/[^\p{L}\p{N}'’]+/u)) if (/^\p{Lu}/u.test(word) && word.length > 2) out = out.replace(new RegExp(`(?<![\\p{L}{])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(['’]s)?(?![\\p{L}}])`, 'gu'), ' ');
+  for (const each of data) for (const word of tidy(each).split(/[^\p{L}\p{N}'’]+/u)) if (/^\p{Lu}/u.test(word) && word.length > 2) out = out.replace(new RegExp(`(?<![\\p{L}{])${literal(word)}(['’]s)?(?![\\p{L}}])`, 'gu'), ' ');
   return tidy(out).replace(/\s+([,.;:])/g, '$1').replace(/^[,.;:\s]+|[,;:\s]+$/g, '');
 };
 
 const baseOf = name => name.replace(/ \d+$/, '');
+const blanksIn = steps => [...new Set([...J(steps).matchAll(/\{([^{}":,]{1,40})\}/g)].map(each => each[1]))];
 const folded = steps => {
   const shape = step => J({ ...step, page: undefined }).replace(/\{([^{}":,]{1,40})\}/g, (whole, name) => `{${baseOf(name)}}`);
   const shapes = steps.map(shape);
@@ -339,7 +341,6 @@ const folded = steps => {
       let times = 1;
       while (same(start + times * size)) times++;
       if (times < 2) continue;
-      const blanksIn = list => [...new Set([...J(list).matchAll(/\{([^{}":,]{1,40})\}/g)].map(each => each[1]))];
       const rounds = Array.from({ length: times }, (_, round) => blanksIn(steps.slice(start + round * size, start + (round + 1) * size)));
       const differs = rounds[0].filter((name, index) => rounds.some(round => round[index] !== name));
       if (differs.length !== 1) continue;
@@ -349,7 +350,7 @@ const folded = steps => {
   return steps;
 };
 const flat = steps => steps.flatMap(step => (step.do === 'for' ? step.then : [step]));
-export const blanksOf = routine => [...new Set([...J(routine.steps).matchAll(/\{([^{}":,]{1,40})\}/g)].map(each => each[1]))];
+const blanksOf = routine => blanksIn(routine.steps);
 const isList = (routine, name) => routine.steps.some(step => step.do === 'for' && step.each === name);
 
 const DESTROYS = /(?<!\p{L})(delete|remove|erase|revoke|destroy|wipe|trash|löschen|entfernen|supprimer|eliminar|borrar|elimina|rimuovi|obriši|ukloni|izbriši)(?!\p{L})/iu;
@@ -387,7 +388,7 @@ export const matching = (list, goal) => {
   return scored.sort((a, b) => b.score - a.score || b.routine.worked - a.routine.worked).slice(0, LIMITS.listed).map(each => each.routine);
 };
 export const harmless = (text, most = 60) => {
-  const line = String(text ?? '').replace(/[[［【⟦〔]\s*((?:f\d+)?e\d+)\s*[\]］】⟧〕]/gi, '($1)').replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+  const line = tidy(unmarked(text)).replace(/"/g, "'");
   return line.length > most ? line.slice(0, most - 1) + '…' : line;
 };
 const sketch = routine => {

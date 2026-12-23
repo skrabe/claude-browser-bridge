@@ -4,9 +4,10 @@ import { fork } from 'node:child_process';
 import { keepFile } from './dev.mjs';
 import { GUIDE } from './guide.mjs';
 import { hide } from './vault.mjs';
+import { cutAt } from './text.mjs';
 
 const J = JSON.stringify;
-const cut = (text, size) => (text.length > size ? `${text.slice(0, size)}\n(cut here: ${size} of ${text.length} characters; set max for more)` : text);
+const cut = (text, size) => cutAt(text, size, 'set max for more');
 const ALLOWED = new Set(['executeCdp', 'humanInput', 'listFrames', 'frameOffsetOf', 'getDialog', 'handleDialog', 'getHistory', 'getUserTabs', 'claimTab', 'closeAgentTab', 'createTab', 'activateTab', 'release', 'markRef', 'readConsole', 'screenshot', 'waitDownload', 'waitFor']);
 const EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif', 'image/svg+xml': 'svg', 'image/x-icon': 'ico', 'text/css': 'css', 'text/javascript': 'js', 'application/javascript': 'js', 'font/woff2': 'woff2', 'font/woff': 'woff', 'font/ttf': 'ttf' };
 

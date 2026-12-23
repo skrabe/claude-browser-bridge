@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 const FINGERS = { KeyQ: 'l4', KeyA: 'l4', KeyZ: 'l4', Digit1: 'l4', KeyW: 'l3', KeyS: 'l3', KeyX: 'l3', Digit2: 'l3', KeyE: 'l2', KeyD: 'l2', KeyC: 'l2', Digit3: 'l2', KeyR: 'l1', KeyF: 'l1', KeyV: 'l1', KeyT: 'l1', KeyG: 'l1', KeyB: 'l1', Digit4: 'l1', Digit5: 'l1', KeyY: 'r1', KeyH: 'r1', KeyN: 'r1', KeyU: 'r1', KeyJ: 'r1', KeyM: 'r1', Digit6: 'r1', Digit7: 'r1', KeyI: 'r2', KeyK: 'r2', Comma: 'r2', Digit8: 'r2', KeyO: 'r3', KeyL: 'r3', Period: 'r3', Digit9: 'r3', KeyP: 'r4', Semicolon: 'r4', Slash: 'r4', Quote: 'r4', Minus: 'r4', Equal: 'r4', Digit0: 'r4' };
 
-export const pairOf = (before, now, shifted) => {
+const pairOf = (before, now, shifted) => {
   if (shifted) return 'shift';
   if (now === 'Space') return 'toSpace';
   if (before === 'Space') return 'word';

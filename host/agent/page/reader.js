@@ -51,7 +51,23 @@
   const clean = text => (text || '').replace(INVISIBLE_CHARS, '').replace(/\s+/g, ' ').replace(FORGED_ID, '($1)').trim();
   const clip = (text, max) => (text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text);
   const quote = (text, max = LIMITS.name) => '"' + clip(clean(text), max).replace(/"/g, "'") + '"';
-  const styleOf = element => element.ownerDocument.defaultView?.getComputedStyle(element) ?? getComputedStyle(element);
+  const computed = element => element.ownerDocument.defaultView?.getComputedStyle(element) ?? getComputedStyle(element);
+  let styles = null;
+  const styleOf = element => {
+    if (!styles) return computed(element);
+    let style = styles.get(element);
+    if (!style) styles.set(element, (style = computed(element)));
+    return style;
+  };
+  const steadily = work => {
+    if (styles) return work();
+    styles = new Map();
+    try {
+      return work();
+    } finally {
+      styles = null;
+    }
+  };
 
   const shadowOf = element => element.shadowRoot || store.closedRoots.get(element) || globalThis.chrome?.dom?.openOrClosedShadowRoot?.(element) || null;
   const composedParent = node => node.assignedSlot || node.parentElement || node.parentNode?.host || (node.nodeType === 9 ? node.defaultView?.frameElement : node.parentNode?.nodeType === 9 ? node.parentNode.defaultView?.frameElement : null) || null;
@@ -165,6 +181,7 @@
   const union = (a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) });
   const widthOf = box => box.right - box.left;
   const heightOf = box => box.bottom - box.top;
+  const middleOf = box => [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
   const areaOf = box => Math.max(0, widthOf(box)) * Math.max(0, heightOf(box));
   const isEmpty = box => widthOf(box) <= 0 || heightOf(box) <= 0;
   const isSeen = box => widthOf(box) >= 2 && heightOf(box) >= 2 && areaOf(box) >= 8;
@@ -233,6 +250,7 @@
     }
   };
 
+  const innerRoot = element => shadowOf(element) || (element.tagName === 'IFRAME' ? sameOriginDocument(element) : null);
   const explicitRole = element => (element.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
   const roleOf = element => {
     const tag = element.tagName.toUpperCase();
@@ -416,7 +434,7 @@
     return field || paints.size >= 3 || /colou?r|swatch/i.test(element.getAttribute('class') || '') ? `color ${paint}${paint[0] === '#' ? ' ' + wordOf(paint) : ''}` : '';
   };
 
-  const newCache = () => ({ names: new Map(), rows: new Map(), rowLabels: new Map(), arounds: new Map(), heads: new Map(), repeats: new Map(), busy: new Set() });
+  const newCache = () => ({ names: new Map(), rows: new Map(), rowLabels: new Map(), arounds: new Map(), heads: new Map(), headings: new Map(), repeats: new Map(), busy: new Set() });
   let cache = newCache();
   const nameOf = (element, role) => {
     let name = cache.names.get(element);
@@ -508,7 +526,7 @@
   const isRepeated = element => {
     const parent = element.parentElement;
     if (!parent) return false;
-    if (ROW_TAGS.has(element.tagName) || ROW_ROLES.has(explicitRole(element))) return parent.childElementCount > 1 || element.tagName === 'ARTICLE';
+    if (ROW_TAGS.has(element.tagName) || ROW_ROLES.has(explicitRole(element))) return parent.firstElementChild !== parent.lastElementChild || element.tagName === 'ARTICLE';
     let kinds = cache.repeats.get(parent);
     if (!kinds) {
       kinds = new Map();
@@ -575,15 +593,8 @@
       const label = groupLabel(element);
       if (label) return label;
     }
-    let climbs = 0;
-    for (let node = element; node && climbs < 9; node = composedParent(node), climbs++) {
-      if (/^(BODY|MAIN|NAV|HTML)$/.test(node.tagName)) return '';
-      if (node === element && !ROW_TAGS.has(node.tagName)) continue;
-      if (!isRepeated(node)) continue;
-      const label = rowLabel(node);
-      if (label && label !== clip(ownName, LIMITS.rowLabel)) return label;
-    }
-    return '';
+    const row = rowHolder(element, ownName);
+    return row ? rowLabel(row) : '';
   };
 
   const headOf = parent => {
@@ -602,7 +613,8 @@
   const sectionOf = (element, name) => {
     for (let node = element.parentElement, climbs = 0; node && climbs < 8; node = node.parentElement, climbs++) {
       if (/^(BODY|HTML)$/.test(node.tagName)) return '';
-      const headings = [...node.children].filter(child => /^H[1-6]$/.test(child.tagName));
+      let headings = cache.headings.get(node);
+      if (!headings) cache.headings.set(node, (headings = [...node.children].filter(child => /^H[1-6]$/.test(child.tagName))));
       const nearest = headings.length > 1 && headings.filter(child => child.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
       const { text, element: lead } = nearest ? { text: gatherText(nearest, 60).replace(/[\s(]*\d+\)?$/, ''), element: nearest } : headOf(node);
       if (text && !lead.contains(element) && text !== name && text !== clip(name, 60)) return text;
@@ -715,7 +727,7 @@
     const known = store.listeners.get(element);
     return !!(known?.click && known.press && known.key && known.menu);
   };
-  const hasMenu = element => !/^(HTML|BODY)$/.test(element.tagName) && !delegates(element) && element.querySelectorAll(CONTROL_SELECTOR).length < 13 && (!!store.listeners.get(element)?.menu || element.hasAttribute('oncontextmenu'));
+  const hasMenu = element => !/^(HTML|BODY)$/.test(element.tagName) && (!!store.listeners.get(element)?.menu || element.hasAttribute('oncontextmenu')) && !delegates(element) && element.querySelectorAll(CONTROL_SELECTOR).length < 13;
   const hasClickListener = element => {
     if (store.listeners.get(element)?.click && !delegates(element)) return true;
     if (store.listeners.get(element)?.press && swatchName(element)) return true;
@@ -1275,7 +1287,7 @@
       const box = intersect(boxOf(other), viewport);
       if (areaOf(box) < 100) continue;
       seen++;
-      const hit = hitAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      const hit = hitAt(...middleOf(box));
       if (hit && composedContains(other, hit)) reached++;
     }
     if (seen) return reached > seen / 2;
@@ -1353,7 +1365,7 @@
     const riders = ridersOver(holder, viewport);
     const reached = behind.filter(element => !riders.some(rider => composedContains(rider, element))).slice(0, 400).some(element => {
       const box = intersect(boxOf(element), viewport);
-      const hit = hitAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      const hit = hitAt(...middleOf(box));
       return hit && element.matches(CONTROL_SELECTOR) && composedContains(element, hit);
     });
     return reached ? null : holder;
@@ -1406,7 +1418,7 @@
   };
   const handsDown = (element, holder) => (element.matches('canvas,img,svg,picture') || (!element.childElementCount && !element.matches(CONTROL_SELECTOR) && styleOf(element).pointerEvents !== 'none')) && !element.closest('[inert]') && !!holder && composedContains(holder, element) && !/^(BODY|HTML)$/.test(holder.tagName) && areaOf(boxOf(holder)) < 6 * areaOf(boxOf(element));
   const probe = entry => {
-    if (entry.element.tagName === 'VIDEO' && !entry.element.controls) return { point: [(entry.visible.left + entry.visible.right) / 2, (entry.visible.top + entry.visible.bottom) / 2] };
+    if (entry.element.tagName === 'VIDEO' && !entry.element.controls) return { point: middleOf(entry.visible) };
     const target = entry.target || entry.element;
     let areas = [entry.visible];
     if (target.getClientRects().length > 1 && styleOf(target).display === 'inline') {
@@ -1451,7 +1463,7 @@
   };
 
   const isAway = entry => {
-    const [x, y] = [(entry.visible.left + entry.visible.right) / 2, (entry.visible.top + entry.visible.bottom) / 2];
+    const [x, y] = middleOf(entry.visible);
     if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
     for (let node = composedParent(entry.element); node && node !== document.body; node = composedParent(node)) {
       if (node.scrollHeight <= node.clientHeight + 8 || !/auto|scroll|overlay/.test(styleOf(node).overflowY)) continue;
@@ -1487,7 +1499,7 @@
       }
       if (blocker && composedContains(blocker, entry.element)) {
         const inert = !handsDown(entry.element, blocker) && styleOf(entry.element).pointerEvents === 'none' || !!entry.element.closest('[inert]');
-        entry.point = [(entry.visible.left + entry.visible.right) / 2, (entry.visible.top + entry.visible.bottom) / 2];
+        entry.point = middleOf(entry.visible);
         if (inert) entry.note = 'ignores clicks';
         else if (isEmpty(boxOf(entry.element))) entry.dropped = true;
         if (!entry.dropped) kept.push(entry);
@@ -1501,7 +1513,7 @@
       if (visible.top < 0 || visible.bottom > innerHeight) continue;
       const over = result.layers.some(layer => layer.visible.left < visible.right && layer.visible.right > visible.left && layer.visible.top < visible.bottom && layer.visible.bottom > visible.top && !layer.element.contains(node));
       if (!over) continue;
-      const hit = hitAt((visible.left + visible.right) / 2, (visible.top + visible.bottom) / 2);
+      const hit = hitAt(...middleOf(visible));
       const parent = node.parentElement || node.getRootNode().host;
       if (hit && parent && !composedContains(parent, hit) && !composedContains(hit, parent) && isOpaque(hit, parent)) part.dropped = true;
     }
@@ -2206,7 +2218,7 @@
     if (found.away) throw new Error(`${id} has no visible area`);
     if (found.blocker && composedContains(found.blocker, element) && handsDown(element, found.blocker)) {
       const box = intersect(reachBox(target), viewport);
-      return [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+      return middleOf(box);
     }
     if (found.blocker && composedContains(found.blocker, element)) throw new Error(`${id} ignores clicks`);
     throw new Error(`${id} is covered by ${describeBlocker(found.blocker)}`);
@@ -2219,7 +2231,7 @@
     const visit = root => {
       for (const element of root.querySelectorAll('*')) {
         if (out.length >= 40) return;
-        const inner = shadowOf(element) || (element.tagName === 'IFRAME' ? sameOriginDocument(element) : null);
+        const inner = innerRoot(element);
         if (inner) visit(inner);
         const role = roleOf(element) || (hasClickListener(element) ? 'clickable' : '');
         if (!CONTROL_ROLES.has(role) || !element.checkVisibility({ visibilityProperty: true })) continue;
@@ -2274,7 +2286,7 @@
     const visit = root => {
       for (const element of root.querySelectorAll('*')) {
         if (roots.length >= 150) return;
-        const inner = shadowOf(element) || (element.tagName === 'IFRAME' ? sameOriginDocument(element) : null);
+        const inner = innerRoot(element);
         if (!inner) continue;
         const box = element.getBoundingClientRect();
         if (box.bottom >= 0 && box.top <= innerHeight) roots.push(inner);
@@ -2345,7 +2357,7 @@
       }
     },
     tools: {
-      itemsOf, offsetOf, pictureOf, clean, clip, sectionOf, tipOf, aroundOf, LANDMARK_ROLES, LANDMARK_LABEL, gatherText, roleOf, nameOf, groupLabel, rowContext, rowLabel, hintOf, shadowOf, composedParent, composedContains, sameOriginDocument, styleOf, boxOf, reachBox, hitAt, accepts, isOn, toggleKind, looksLinked, LOOSE_LINK, MAP_BOX,
+      itemsOf, middleOf, innerRoot, offsetOf, pictureOf, clean, clip, sectionOf, tipOf, aroundOf, gatherText, roleOf, nameOf, groupLabel, rowContext, rowLabel, hintOf, shadowOf, composedParent, composedContains, sameOriginDocument, styleOf, boxOf, reachBox, hitAt, steadily, accepts, isOn, toggleKind, looksLinked, LOOSE_LINK, MAP_BOX,
     hasMenu, hasClickListener, renderEntry, isMasked, CODE_BOX, inCode, isSplitter, isRoving, handsDown, CONTROL_ROLES, CONTROL_SELECTOR, SKIP_TAGS, TOGGLE_ROLES, TEXT_INPUT_ROLES, textOfIds, isBoard, childrenOf, shellOf,
       freshCache: () => {
         cache = newCache();
@@ -2354,7 +2366,6 @@
       companionsOf, isCardVeil,
       riders: modal => ridersOver(modal, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
       modal: () => openModal({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }),
-      listeners: element => store.listeners.get(element),
       record: id => store.records.get(id),
       refresh: id => {
         const record = store.records.get(id);

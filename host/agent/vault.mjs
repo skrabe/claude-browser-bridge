@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { literal as escape } from './text.mjs';
 
 export const ownFolder = folder => {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -25,7 +26,6 @@ export const store = (file, text) => {
 };
 const secrets = new Map();
 let labels = [];
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 let pattern = null;
 const strictly = text => encodeURIComponent(text).replace(/[!'()*]/g, sign => '%' + sign.charCodeAt(0).toString(16).toUpperCase());
 export const isCard = text => {

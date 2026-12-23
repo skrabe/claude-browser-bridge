@@ -3,6 +3,13 @@ import os from 'node:os';
 export const SOCKET = process.env.CBB_SOCK || `/tmp/claude-browser-bridge-${os.userInfo().username}.sock`;
 const LARGEST = 256 * 1024 * 1024;
 
+export const running = pid => {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
 export const pack = value => {
   const body = Buffer.from(JSON.stringify(value));
   const head = Buffer.alloc(4);

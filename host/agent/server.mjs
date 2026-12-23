@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { awake, connect } from './link.mjs';
+import { awake, connect, WANTED as VERSION } from './link.mjs';
 import { createReceipts } from './receipts.mjs';
 import { echo, hide, isCard, isPrivate, scrub } from './vault.mjs';
 import { address, createPage, wait } from './page.mjs';
@@ -12,9 +12,9 @@ import { fill, placeOf, plainValue, readGoal, samePlace, unroll } from './routin
 import { createDev } from './dev.mjs';
 import { createMore } from './more.mjs';
 import { GUIDE, guide } from './guide.mjs';
+import { cutAt, literal, unmarked } from './text.mjs';
 
 const J = JSON.stringify;
-const { version: VERSION } = JSON.parse(fs.readFileSync(new URL('../../extension/manifest.json', import.meta.url), 'utf8'));
 const bounded = (made, most) => {
   const name = made instanceof Map ? 'set' : 'add';
   const plain = made[name].bind(made);
@@ -26,7 +26,6 @@ const bounded = (made, most) => {
   };
   return made;
 };
-const cutAt = (text, size, hint) => (text.length > size ? `${text.slice(0, size)}\n(cut here: ${size} of ${text.length} characters${hint ? '; ' + hint : ''})` : text);
 const clipped = (value, most) => cutAt(value === undefined ? 'done' : typeof value === 'string' ? value : J(value), most || 4000, 'set max for more, or return less');
 process.on('unhandledRejection', error => console.error('unhandled: ' + (error?.stack || error)));
 process.on('uncaughtException', error => console.error('uncaught: ' + (error?.stack || error)));
@@ -72,13 +71,12 @@ const halted = () => {
   if (stop) throw Object.assign(new Surprise(stop), { halted: true });
 };
 const OURS = /^(\s*)(?=(?:Plan finished|Stopped after|Notes: |Read:|Waiting for the user|The user (?:finished|had closed|chose)|Since the last reply|This tool was|An earlier run|The last (?:thing it did|press)|The browser was closed|Everything before it ran|To carry on from here|Answer it with|Answered\.|No dialog is open|Then it showed|Tips an agent|(?:Other r|R)outines (?:that worked|saved|here:)|Developer log|Map of .* not on screen|For your goal:|elsewhere on this site|The page draws these|Appeared (?:and|outside)|Changes on screen|Opened as|Closed t\d|Map, new|\((?:the same|nothing|the dialog is closed|t\d+\)|image:|no screenshot)|t\d+ \())/gm;
-const FORGED = /[[［【⟦〔]\s*((?:f\d+)?e\d+)\s*[\]］】⟧〕]/gi;
 const theirs = text => String(text ?? '').replace(OURS, '$1page text: ');
-const unmarked = text => String(text ?? '').replace(FORGED, '($1)');
 const oneLine = text => unmarked(text).replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 300);
 const page = () => pages.get(here().tab);
 const isId = value => typeof value === 'string' && /^(f\d+)?e\d+$/.test(value);
 const PLACES = /^(main|nav|navigation|header|footer|aside|dialog)$/;
+const FILLS = /^(type|select|check|upload|form)$/;
 const POINTED = /^(click|hover|check|select|type|drag|read|upload|scroll|press)$/;
 const SAME_SETTING = { selector: 'css', ref: 'on', id: 'on', target: 'on', element: 'on' };
 const aimed = step => {
@@ -103,13 +101,15 @@ const forgetTab = key => {
   clearTimeout(views.get(key)?.timer);
   for (const each of [pages, tasks, views, paused, stopped, openers, shownAt, waitedFor, busySince, calm]) each.delete(key);
 };
+const newTabNotes = () => ({ caret: '', celled: 0, drew: 0, opener: null, typed: null, typedIn: 0, days: new Map(), filled: [], last: null, usedAt: 0 });
 const adopt = async tabId => {
   for (const [key, known] of pages) if (known.tabId === tabId) return key;
   const key = 't' + ++opened;
   const made = createPage({ link, tabId, ids: numbersOf(key) });
   tasks.set(key, task());
   await made.prepare();
-  made.usedAt = Date.now();
+  made.notes = newTabNotes();
+  made.notes.usedAt = Date.now();
   pages.set(key, made);
   slots.find(each => each.key === key).coming = false;
   return key;
@@ -167,7 +167,7 @@ const survey = async (asked, lead) => {
     revisit();
     const mapped = view();
     mapped.map = map;
-    mapped.url = await page().run('location.href');
+    mapped.url = await page().url();
     if (lead) {
       for (const entry of atlas.search(known, task().goal)) task().told.add(entry.key);
       return atlas.render(map, { goal: task().goal });
@@ -221,17 +221,18 @@ const checkLine = check => {
 };
 const shownAt = bounded(new Map(), 200);
 const spinnerGone = async () => {
-  const url = await page().run('location.href').catch(() => '');
+  const url = await page().url().catch(() => '');
   if (shownAt.get(here().tab) === url) return;
   shownAt.set(here().tab, url);
   const end = awake() + 2500;
   while (awake() < end && (await page().hands('spinning').catch(() => false))) await wait(80);
 };
 const waitedFor = new Map();
-const framesLoaded = async () => {
-  const url = await page().run('location.href').catch(() => '');
+const framesLoaded = async none => {
+  const url = await page().url().catch(() => '');
   if (waitedFor.get(here().tab) === url) return false;
   waitedFor.set(here().tab, url);
+  if (none) return false;
   const end = Date.now() + 8000;
   let waited = false;
   for (let calm = 0; Date.now() < end && calm < 3; ) {
@@ -248,15 +249,15 @@ const picture = async ({ full, see, touched, context } = {}) => {
   await page().settleHome();
   const filled = await page().ready();
   await spinnerGone();
-  await page().run('pageReader.settle(80, 1000, true)');
+  await page().settle(80, 1000, true);
   await stillness();
   let screen = await page().readPage({ full: !!full });
-  if (screen.mode === 'full' && (await framesLoaded())) screen = await page().readPage({ full: true });
+  if (screen.mode === 'full' && (await framesLoaded(!screen.framed && page().alone()))) screen = await page().readPage({ full: true });
   let check = await page().botCheck().catch(() => null);
   if (check && !check.passed && !check.box && (check.gate || !awaited.has(check.url))) {
     awaited.add(check.url);
     check = await checkSettled(check.empty ? 4 : 8).catch(() => null);
-    await page().run('pageReader.settle(80, 1000)');
+    await page().settle(80, 1000);
     screen = await page().readPage({ full: true });
   }
   for (const [id, entry] of Object.entries(screen.ids)) known.set(id, { ...entry, peers: screen.ids });
@@ -302,7 +303,7 @@ const show = async ({ screen, image, blind, behind = [], check, unseen, blank },
   const again = paper && told.has(paper.sign) && (fresh && paper.pages[sheet - 1] ? `PDF ${paper.url}\n--- page ${sheet} of ${paper.pages.length}\n${paper.pages[sheet - 1].trim()}` : `(the same PDF as before: ${paper.url}, ${paper.pages.length} pages)`);
   if (paper) told.add(paper.sign).add(paper.sign + '#' + sheet);
   if (paper) return [{ type: 'text', text: [lead, again || paperText(paper, 12_000)].filter(Boolean).join('\n') }, ...(image ? [{ type: 'image', data: image, mimeType: 'image/jpeg' }] : [])];
-  page().last = { url: screen.url, title: screen.title };
+  page().notes.last = { url: screen.url, title: screen.title };
   const mine = view();
   mine.full = screen.mode === 'full' ? await stampNow() : screen.mode === 'same' ? mine.full : '';
   mine.seen = await stampNow();
@@ -311,7 +312,7 @@ const show = async ({ screen, image, blind, behind = [], check, unseen, blank },
     let code = other.broken()?.code;
     const name = await other.title().catch(error => void (code = error.code || 'busy'));
     if (/^(noTab|closed)$/.test(code)) forgetTab(key);
-    else others.push(`${key} ${name != null ? titled(name).slice(0, 50) : `${titled(other.last?.title || other.last?.url || '')}${STATES[code] || ''}`}`);
+    else others.push(`${key} ${name != null ? titled(name).slice(0, 50) : `${titled(other.notes.last?.title || other.notes.last?.url || '')}${STATES[code] || ''}`}`);
   }
   const loadingNow = stillNew((await page().hands('busyWith').catch(() => '')) || (await page().eachFrame('frameBusy').catch(() => [])).find(Boolean));
   const text = [
@@ -353,7 +354,7 @@ const nag = async context => {
     context.log.push(`closed on the way: "${found.name}" (${found.why})`);
     context.closed.push(found.name.toLowerCase());
     calm.delete(tab);
-    await page().run('pageReader.settle(40, 400)');
+    await page().settle(40, 400);
     await page().run('pageReader.forgetVanished()');
   } catch {}
 };
@@ -555,7 +556,7 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
   }
 };
 
-const watchTraffic = async id => ({ shown: id ? await page().handsOn(id, 'shownCount').catch(() => -1) : -1, inner: id && !/^e/.test(id) ? { id, changes: await page().handsOn(id, 'changes').catch(() => 0), origin: await page().hearFrame(id).catch(() => '') } : null, activity: id ? await page().handsOn(id, 'activity', id).catch(() => 0) : 0, cursor: await page().cursor(), url: await page().run('location.href'), mutations: await page().run('pageReader.mutations()') });
+const watchTraffic = async id => ({ shown: id ? await page().handsOn(id, 'shownCount').catch(() => -1) : -1, inner: id && !/^e/.test(id) ? { id, changes: await page().handsOn(id, 'changes').catch(() => 0), origin: await page().hearFrame(id).catch(() => '') } : null, activity: id ? await page().handsOn(id, 'activity', id).catch(() => 0) : 0, cursor: await page().cursor(), url: await page().url(), mutations: await page().mutations() });
 const pathOf = url => {
   try {
     return new URL(url).pathname;
@@ -596,10 +597,12 @@ const sentOf = (seen, from, inner) => {
   return sent;
 };
 const counted = params => /^(XHR|Fetch|Document)$/.test(params.type || '') && !isMedia(params.request.url) && !slowPaths.has(pathOf(params.request.url));
+const windowsIn = events => events.filter(each => each.method === 'Page.windowOpen' || each.params?.disposition === 'newTab').map(each => each.params.url);
+const downloadsIn = events => events.filter(each => each.method === 'Page.downloadWillBegin').map(each => ({ guid: each.params.guid, url: each.params.url, name: each.params.suggestedFilename || each.params.url }));
 const aftermath = async start => {
   const started = awake();
   let changed = await (start.inner ? page().handsOn(start.inner.id, 'quietAfter', start.inner.changes) : page().hands('quietAfter', start.mutations, 450, start.activity)).catch(() => true);
-  if (start.inner) changed ||= (await page().run('pageReader.mutations()').catch(() => -1)) !== start.mutations;
+  if (start.inner) changed ||= (await page().mutations().catch(() => -1)) !== start.mutations;
   let seen = [];
   let waited = false;
   for (;;) {
@@ -610,7 +613,7 @@ const aftermath = async start => {
       if (!waited) break;
       waited = false;
       changed = true;
-      await page().run('pageReader.settle(50, 1200)');
+      await page().settle(50, 1200);
       continue;
     }
     if (awake() - started > 3500) {
@@ -620,12 +623,12 @@ const aftermath = async start => {
     waited = true;
     await wait(20);
   }
-  const url = await page().run('location.href');
+  const url = await page().url();
   const sent = sentOf(seen, start.url, start.inner?.origin);
   return {
-    url, sent, moved: url !== start.url, changed: changed || (await page().run('pageReader.mutations()')) !== start.mutations || url !== start.url,
-    windows: seen.filter(each => each.method === 'Page.windowOpen' || each.params?.disposition === 'newTab').map(each => each.params.url),
-    downloads: seen.filter(each => each.method === 'Page.downloadWillBegin').map(each => ({ guid: each.params.guid, url: each.params.url, name: each.params.suggestedFilename || each.params.url })),
+    url, sent, moved: url !== start.url, changed: changed || (await page().mutations()) !== start.mutations || url !== start.url,
+    windows: windowsIn(seen),
+    downloads: downloadsIn(seen),
   };
 };
 const REPLY_ROOM = 42_000;
@@ -682,25 +685,27 @@ const popupOver = async context => {
   here().tab = from;
   if (context) closeReceipt(context);
   context?.log.push(`the window ${closed} closed itself, back on ${from}`);
-  await page().run('pageReader.settle(60, 600)').catch(() => {});
+  await page().settle(60, 600).catch(() => {});
   return true;
 };
-const lateEffect = async (start, tabsBefore) => {
+const lateEffect = async start => {
   for (let round = 0; round < 9; round++) {
     await wait(100);
     const seen = await page().events(start.cursor);
-    const windows = seen.filter(each => each.method === 'Page.windowOpen' || each.params?.disposition === 'newTab').map(each => each.params.url);
-    const changed = (await page().run('pageReader.mutations()').catch(() => -1)) !== start.mutations || (await page().run('location.href').catch(() => '')) !== start.url;
+    const windows = windowsIn(seen);
+    const changed = (await page().mutations().catch(() => -1)) !== start.mutations || (await page().url().catch(() => '')) !== start.url;
     if (windows.length || changed) return { windows, changed };
   }
   return { windows: [], changed: false };
 };
-const followPopup = async (urls, before, since) => {
+const followPopup = async (urls, listed, since) => {
   const { tabId } = page();
+  let before;
   let exact = true;
   for (let round = 0; round < 25; round++) {
     const opened = exact && (await link.call('openedBy', { tabId, since }).catch(() => (exact = false)));
     const { tabs = [] } = opened || (await link.call('getUserTabs', {}));
+    if (!opened) before ??= new Set(((await listed).tabs || []).map(tab => tab.id));
     const fresh = opened ? tabs.at(-1) : tabs.find(tab => !before.has(tab.id) && urls.some(url => !url || !tab.url || tab.url === 'about:blank' || tab.url.startsWith(url) || url.startsWith(tab.url)));
     if (fresh) {
       const from = here().tab;
@@ -720,7 +725,7 @@ const WRONG = /\bvalid\b|invalid|incorrect|wrong|not valid|not found|no (match|r
 const newProblems = async (before, context) => {
   const now = (await page().hands('problems', before.fields || undefined)).filter(problem => !before.has(problem));
   if (!now.length) return;
-  if (/^(type|select|check|form|upload)$/.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + unmarked(now.join('; ')));
+  if (FILLS.test(context.next?.do) && now.every(problem => STILL_EMPTY.test(problem) && !WRONG.test(problem.replace('is marked invalid', '')))) return void context.log.push('the page now asks: ' + unmarked(now.join('; ')));
   throw new Surprise('the page reported a problem: ' + unmarked(now.join('; ')));
 };
 const note = (context, key, value) => {
@@ -791,7 +796,7 @@ const logic = {
         await wait(100);
         same = before === (await now());
       }
-      if (!same && step.until) await page().run('pageReader.settle(60, 600)');
+      if (!same && step.until) await page().settle(60, 600);
       idle = same ? idle + 1 : 0;
       if (idle > 1 && !(step.times && !step.until)) throw new Surprise(`after ${round + 1} rounds, repeating changes nothing on the page any more`);
     }
@@ -838,7 +843,7 @@ const logic = {
   async save(step, context) {
     const id = step.on ? await resolve(step.on, context, step) : null;
     if (step.on && !id) return context.log.push(`skipped: no ${say(targetOf(step.on))}`);
-    const here = await page().run('location.href');
+    const here = await page().url();
     const url = id ? await page().handsOn(id, 'fileOf', id) : new URL(step.url || here, here).href;
     if (!/^(https?|data|blob):/.test(url)) throw new Surprise(`${id || url} holds no link or picture to save`);
     if (url.startsWith('blob:')) {
@@ -855,7 +860,7 @@ const logic = {
   async goto(step, context) {
     ownPage(step.url);
     const mark = await page().cursor();
-    const href = address(step.url, await page().run('location.href'));
+    const href = address(step.url, await page().url());
     await travel(href);
     if (await page().warnedLeaving(mark).catch(() => false)) context.log.push('the page left had warned that its changes were not saved');
     keep(context, { kind: 'goto', to: href });
@@ -914,7 +919,7 @@ const logic = {
     if (!memory.on) throw new Surprise('notes are switched off, so nothing could be kept');
     const { tabId } = page();
     const ask = step.ask || 'Do the job once in this tab';
-    const at = await page().run('location.href');
+    const at = await page().url();
     const old = task().lesson;
     const lesson = task().lesson = { goal: old?.goal || ask, template: old?.template || ask, values: old?.values || {}, start: at, trail: [], calls: 2, ran: '', clean: true, from: 'user' };
     const before = memory.names(at).length;
@@ -969,7 +974,7 @@ const logic = {
     }
     if (!list.length) throw new Surprise('tabs needs urls, or on = links on this page');
     const all = list.length;
-    const base = await page().run('location.href').catch(() => '');
+    const base = await page().url().catch(() => '');
     list = list.slice(0, step.max || 12).map(each => (typeof each === 'string' ? { url: each } : each)).map(each => (typeof each.url === 'string' && /^[/?#]|^\.\.?\//.test(each.url) ? { ...each, url: address(each.url, base) } : each));
     if (all > list.length) context.log.push(`tabs: ${list.length} of ${all} links, set max for more`);
     const results = [];
@@ -1009,26 +1014,26 @@ const logic = {
     await page().back().catch(() => {});
     await wait(80);
     await page().loaded();
-    keep(context, { kind: 'goto', to: await page().run('location.href') });
+    keep(context, { kind: 'goto', to: await page().url() });
   },
   async forward(step, context) {
-    const from = await page().run('location.href');
+    const from = await page().url();
     await page().run('history.forward()').catch(() => {});
     await wait(150);
     await page().loaded();
-    const to = await page().run('location.href');
+    const to = await page().url();
     if (to === from) throw new Surprise('there is no later page to go forward to');
     keep(context, { kind: 'goto', to });
   },
   async forget(step, context) {
-    const at = await page().run('location.href');
+    const at = await page().url();
     if (!step.routine) return note(context, 'routines', `${memory.names(at).join('\n') || 'none for this site'}\nThey are kept in ${memory.folder}, one file per site.`);
     const gone = memory.forget(at, step.routine);
     if (!gone) throw new Surprise(`no routine "${step.routine}" for this site. ${memory.names(at).join(' | ') || 'None is saved'}`);
     context.log.push(`forgot the routine "${gone}"`);
   },
   async press(step, context) {
-    const mutations = await page().run('pageReader.mutations()');
+    const mutations = await page().mutations();
     const id = step.on ? await resolve(step.on, context, { maybe: step.maybe, secs: step.secs }) : null;
     if (step.on && !id) return void context.log.push(`skipped: no ${say(targetOf(step.on))} to press ${step.key} in`);
     const met = await meet(id, context);
@@ -1038,7 +1043,7 @@ const logic = {
     if (counts) await stake(context, step.key, 'key:Enter', step.again || context.looping);
     const before = await page().heard();
     for (let count = 0; count < Math.min(step.times || 1, 500); count++) await page().chord(step.key);
-    page().caret = 'placed';
+    page().notes.caret = 'placed';
     gone(context);
     await page().hands('quietAfter', mutations);
     await page().listened(before, 'keys');
@@ -1055,7 +1060,7 @@ const logic = {
     if (step.on && !id && step.maybe) return void context.log.push(`skipped: no ${say(targetOf(step.on))} to scroll to`);
     if (typeof step.to === 'string') {
       await (id ? page().handsOn(id, 'scrollEdge', id, step.to.toLowerCase()) : page().hands('scrollEdge', null, step.to.toLowerCase()));
-      return page().run('pageReader.settle(80, 1200)');
+      return page().settle(80, 1200);
     }
     if (step.by) {
       const [across, down] = [].concat(step.by).length > 1 ? step.by : step.sideways ? [step.by, 0].flat() : [0, step.by].flat();
@@ -1073,7 +1078,7 @@ const nameOf = (id, on) => {
 };
 const stake = async (context, label, how, again) => {
   const mine = page();
-  const url = await mine.run('location.href');
+  const url = await mine.url();
   const old = receipts.doubted({ url, label });
   if (old && !again && !context.again) {
     throw Object.assign(new Surprise(`"${label}" was already pressed at ${clockOf(old.at)} and it is still unknown whether that arrived. Nothing was pressed now. Check first (${CHECKS}). If it did not arrive, add again:true to this step`), { held: true });
@@ -1104,20 +1109,19 @@ const answered = (context, sent) => {
 };
 const unknown = label => `It is unknown whether "${label}" arrived. Check before you repeat it: ${CHECKS}. If it did not arrive, act {resume:"retry", again:true} presses it again; if it did, act {resume:"skip"} goes on with the rest.`;
 
-const FILLS = /^(type|select|check|upload|form)$/;
 const remember = (step, before) => {
   const mine = page();
   if (!mine || !/^(type|select|check|upload|form|click|press|drag|js)$/.test(step.do)) return;
   const doc = mine.doc();
-  if (before && doc !== before) return void (mine.filled = []);
-  mine.filled = (mine.filled || []).filter(each => each.doc === doc);
+  if (before && doc !== before) return void (mine.notes.filled = []);
+  mine.notes.filled = mine.notes.filled.filter(each => each.doc === doc);
   const safe = FILLS.test(step.do) && !step.next && !step.enter && !step.append && (step.do !== 'type' || step.on);
-  if (safe || !mine.filled.at(-1)?.pressed) mine.filled.push(safe ? { doc, step } : { doc, pressed: true });
-  if (mine.filled.length > 400) mine.filled = [{ doc, pressed: true }, ...mine.filled.slice(-200)];
+  if (safe || !mine.notes.filled.at(-1)?.pressed) mine.notes.filled.push(safe ? { doc, step } : { doc, pressed: true });
+  if (mine.notes.filled.length > 400) mine.notes.filled = [{ doc, pressed: true }, ...mine.notes.filled.slice(-200)];
 };
 const lostFields = mine => {
   const doc = mine.doc();
-  const all = mine.filled || [];
+  const all = mine.notes.filled;
   const list = all.filter(each => each.doc === (/:$/.test(doc) ? all.at(-1).doc : doc));
   return { count: list.filter(each => each.step).length, refill: list.some(each => each.pressed) ? null : list.map(each => each.step) };
 };
@@ -1185,7 +1189,7 @@ const rescue = async (error, step, context) => {
     if (arrived === true) {
       receipts.end(receipt);
       if (/^(lost|detached)$/.test(code)) {
-        await mine.run('pageReader.settle(150, 1500)');
+        await mine.settle(150, 1500);
         context.log.push(`the connection to the browser was lost for a moment right after "${receipt.label}" was pressed; that press had arrived${proof ? ` (${proof})` : ''} and was not repeated`);
         return 'done';
       }
@@ -1206,7 +1210,7 @@ const rescue = async (error, step, context) => {
   if (/^(crashed|discarded)$/.test(code)) {
     if (!fields.refill) stop({});
     context.log.push(`${why}; it was loaded again${fields.refill.length ? ` and the ${fields.refill.length} fields filled before were filled again` : ''}`);
-    mine.filled = [];
+    mine.notes.filled = [];
     if (fields.refill.length) await steps(fields.refill, { ...context, looping: true });
   } else {
     if (!untouched) await wait(250);
@@ -1274,7 +1278,7 @@ const reachSafely = async (work, context, id) => {
 };
 const selectFrom = async (id, wanted, context) => {
   if (await page().handsOn(id, 'isNativeSelect', id)) {
-    const start = await page().run('pageReader.mutations()');
+    const start = await page().mutations();
     await page().choose(id, wanted);
     await page().hands('quietAfter', start, 150);
     return;
@@ -1283,7 +1287,7 @@ const selectFrom = async (id, wanted, context) => {
     await stillness();
     const open = await page().handsOn(id, 'isOpen', id);
     await page().handsOn(id, 'markOptions', open, id);
-    let start = await page().run('pageReader.mutations()');
+    let start = await page().mutations();
     if (!open) await pressSafely(id, context);
     await page().hands('quietAfter', start);
     await page().handsOn(id, 'bless', id).catch(() => {});
@@ -1313,7 +1317,7 @@ const selectFrom = async (id, wanted, context) => {
     if (!option) throw new Surprise(`opened ${id} but no option "${each}" showed up. Options now: ${(await page().handsOn(id, 'optionNames', id)).join(' | ') || 'none'}`);
     if (option.many) throw new Surprise(`several options match "${each}":\n${option.many.join('\n')}`);
     if (option.twins > 1) context.log.push(`${option.twins} options read alike for "${each}", so the first was taken: check that it is the right one`);
-    start = await page().run('pageReader.mutations()');
+    start = await page().mutations();
     for (let attempt = 0; ; attempt++) {
       try {
         await pressSafely(option.id, context);
@@ -1321,7 +1325,7 @@ const selectFrom = async (id, wanted, context) => {
       } catch (error) {
         if (attempt > 2 || !/gone from the page/.test(error.message)) throw error;
         option = null;
-        await page().run('pageReader.settle(80, 900)');
+        await page().settle(80, 900);
         await search(14);
         if (!option?.id) throw error;
       }
@@ -1572,7 +1576,7 @@ const pickDates = async (id, days, context, moment) => {
       if (next.closed) throw new Surprise(`${day} cannot be chosen in the calendar of ${id}`);
       if (next.day) {
         await page().press(next.day);
-        await page().run('pageReader.settle(60, 600)');
+        await page().settle(60, 600);
         break;
       }
       if (round > 80 || (last === next.shown && idle++ > 8)) throw new Surprise(`the calendar of ${id} stays at ${next.shown}, so ${day} could not be reached`);
@@ -1614,7 +1618,7 @@ const typeParts = async (id, parts, moment, text, context) => {
     await page().type(each.part === 'half' ? values.half[0] : values[each.part]);
     await wait(40);
   }
-  await page().run('pageReader.settle(60, 500)');
+  await page().settle(60, 500);
   const shown = [];
   for (const each of given) {
     const now = await page().handsOn(each.id, 'partShown', each.id).catch(() => '');
@@ -1711,7 +1715,7 @@ const typeInto = async (id, step, context) => {
         await page().handsOn(id, 'focus', id, !!step.append);
       }
     }
-    await wait(40);
+    if (placed) await wait(40);
     if (step.append && !placed) await page().chord('End');
     if (text === '') await page().chord('Delete');
     else if (attempt) await page().paste(text);
@@ -1752,7 +1756,7 @@ const typeInto = async (id, step, context) => {
 const meet = async (id, context, kind = '') => {
   const { lesson } = task();
   if (!lesson || context.mute) return null;
-  if (!id) return { before: await page().hands('stateKey').catch(() => ''), url: await page().run('location.href').catch(() => '') };
+  if (!id) return { before: await page().hands('stateKey').catch(() => ''), url: await page().url().catch(() => '') };
   return page().handsOn(id, 'recipe', id, Object.values(lesson.values), kind).catch(() => ({ on: null }));
 };
 const keep = (context, entry) => {
@@ -1791,7 +1795,7 @@ const keptText = (met, text) => (met.secret ? `\u0000${met.label}` : String(text
 const expected = async step => {
   const end = Date.now() + 6000;
   for (;;) {
-    const now = placeOf(await page().run('location.href'));
+    const now = placeOf(await page().url());
     const title = step.dialog ? await page().hands('dialogTitle') : '';
     const away = step.page && !samePlace(step.page, now);
     const other = step.dialog && !title.toLowerCase().startsWith(step.dialog.toLowerCase());
@@ -1807,7 +1811,7 @@ const pause = (context, error) => {
   const { step, rest = [], delivered, refused, trouble, doubt, fields } = error.where || {};
   const { watch, values, blanks } = context;
   const reload = /^(crashed|discarded|outside|restarted|off)$/.test(trouble);
-  paused.set(here().tab, { step, rest, delivered: delivered || refused, given: { ...context.given, ...context.notes }, watch, values, blanks, doubt, trouble, mine: page(), doc: page()?.doc(), url: page()?.last?.url, choices: error.choices, fields: reload ? fields : null });
+  paused.set(here().tab, { step, rest, delivered: delivered || refused, given: { ...context.given, ...context.notes }, watch, values, blanks, doubt, trouble, mine: page(), doc: page()?.doc(), url: page()?.notes.last?.url, choices: error.choices, fields: reload ? fields : null });
 };
 const aside = async (entry, then, step, context, alone) => {
   let key = '';
@@ -1856,7 +1860,7 @@ const aside = async (entry, then, step, context, alone) => {
       return `${entry.url}: failed, ${error.message}`;
     }
     const { step: at, trouble, doubt, fields, proof, half } = error.where || {};
-    const last = page()?.last || { url: entry.url };
+    const last = page()?.notes.last || { url: entry.url };
     if (looksOnly && !step.keep && (limit.over || trouble === 'busy')) {
       await drop();
       if (!alone && (limit.loading || trouble === 'busy')) return null;
@@ -1885,6 +1889,16 @@ const onPaper = async (step, context) => {
 };
 const DOUBLE_CLICK = 520;
 let drawnAt = {};
+const wantedFor = (kind, on) => {
+  if (on && /^(type|select|drag)$/.test(kind)) {
+    const target = targetOf(on);
+    if (kind === 'drag') return { ...target, grab: true };
+    return isId(on) ? { ...target, field: true } : { ...target, field: true, fit: kind };
+  }
+  if (kind === 'read' && !isId(on)) return { ...targetOf(on), reads: true };
+  if (kind === 'check' && !isId(on)) return { ...targetOf(on), fit: 'check' };
+  return on;
+};
 const one = async (step, context) => {
   const kind = step.do;
   const allChosen = here().allChosen;
@@ -1935,7 +1949,7 @@ const one = async (step, context) => {
     const apart = await page().hands('guarded').catch(() => false);
     const evaluate = (expression, more) => page().script({ expression, awaitPromise: true, returnByValue: true, userGesture: true, ...more }, apart);
     const start = await watchTraffic();
-    const scripted = await page().run('pageReader.mutations()');
+    const scripted = await page().mutations();
     context.open.script = true;
     let answer = await evaluate(step.code, { replMode: true, returnByValue: false });
     if (/Illegal return/.test(answer.exceptionDetails?.exception?.description || '')) answer = await evaluate(`(async () => { ${step.code} })()`);
@@ -1945,26 +1959,26 @@ const one = async (step, context) => {
     context.open.script = false;
     if (answer.exceptionDetails) throw new Surprise('the script failed: ' + (answer.exceptionDetails.exception?.description || answer.exceptionDetails.text).split('\n')[0]);
     if (/download|click\(/.test(step.code)) await wait(250);
-    await page().run('pageReader.settle(60, 900)');
+    await page().settle(60, 900);
     const after = await aftermath(start);
-    if (scripted !== (await page().run('pageReader.mutations()').catch(() => -1))) keep(context, { kind: 'end' });
+    if (scripted !== (await page().mutations().catch(() => -1))) keep(context, { kind: 'end' });
     context.log.push('ran a script in the page', ...(await landed(after.downloads)));
     return note(context, step.as || ('script' in context.notes && !context.looping ? `script ${context.count.done + 1}` : 'script'), unmarked(clipped(answer.result.value, step.max)));
   }
   if (kind === 'read' && !step.on) {
-    await page().run('pageReader.settle(60, 600)');
+    await page().settle(60, 600);
     return note(context, step.as || 'step ' + (context.count.done + 1), cutAt((await page().readPage()).text, step.max || 2500, 'set max, or read a part of it with on'));
   }
   if (kind === 'type' && !step.on) {
     const holding = async (what, ...rest) => (await page().hands(what, ...rest)) || (await page().eachFrame(what, ...rest)).find(Boolean);
     let held = await holding('holder');
-    const cell = !held && (await holding('gridCell', !!page().celled && page().celled === (await page().run('performance.timeOrigin'))));
+    const cell = !held && (await holding('gridCell', !!page().notes.celled && page().notes.celled === (await page().run('performance.timeOrigin'))));
     if (cell) return typeInCell(cell, step, context);
     if (!held) {
       await page().learn();
       held = await holding('holder');
     }
-    if (!held && page().drew && page().drew === (await page().run('performance.timeOrigin'))) {
+    if (!held && page().notes.drew && page().notes.drew === (await page().run('performance.timeOrigin'))) {
       const changes = await page().hands('changes');
       for (const letter of String(step.text)) await page().chord(letter === '\n' ? 'Enter' : letter === '\t' ? 'Tab' : letter);
       if (step.enter) await page().chord('Enter');
@@ -1975,10 +1989,10 @@ const one = async (step, context) => {
     if (!step.append && (await pasteBlock(held, String(step.text), context))) return;
     const chosen = allChosen || (await page().handsOn(held, 'chosen', held).catch(() => ''));
     const editor = await page().handsOn(held, 'editorOf', held);
-    const here = step.append == null && (chosen ? editor === 'code' : page().caret === 'placed' || (page().caret === 'kept' && editor === 'rich'));
+    const here = step.append == null && (chosen ? editor === 'code' : page().notes.caret === 'placed' || (page().notes.caret === 'kept' && editor === 'rich'));
     step = { ...step, on: held, append: step.append ?? (here || chosen !== 'all'), here, inPlace: step.append == null && !!chosen };
   }
-  const wanted = step.on && /^(type|select|drag)$/.test(kind) ? { ...targetOf(step.on), ...(kind === 'drag' ? { grab: true } : { field: true, ...(isId(step.on) ? {} : { fit: kind }) }) } : kind === 'read' && !isId(step.on) ? { ...targetOf(step.on), reads: true } : kind === 'check' && !isId(step.on) ? { ...targetOf(step.on), fit: 'check' } : step.on;
+  const wanted = wantedFor(kind, step.on);
   let id;
   try {
     id = await resolve(wanted, context, { ...step, idle: kind === 'read' });
@@ -1998,8 +2012,8 @@ const one = async (step, context) => {
   if (id && kind === 'click' && step.double && !isId(step.on) && targetOf(step.on).text && !targetOf(step.on).role && (await page().handsOn(id, 'tick', id).catch(() => null))) id = (await resolve({ ...targetOf(step.on), place: true }, context, { maybe: true })) || id;
   const drawn = id && (await page().handsOn(id, 'isDrawn', id, step.at).catch(() => false));
   if (drawn) context.touched.add(id);
-  if (drawn && kind === 'click') page().drew = await page().run('performance.timeOrigin');
-  if (id && kind === 'click') page().celled = step.at || (await page().handsOn(id, 'inGrid', id).catch(() => false)) ? await page().run('performance.timeOrigin') : 0;
+  if (drawn && kind === 'click') page().notes.drew = await page().run('performance.timeOrigin');
+  if (id && kind === 'click') page().notes.celled = step.at || (await page().handsOn(id, 'inGrid', id).catch(() => false)) ? await page().run('performance.timeOrigin') : 0;
   if (id && /^(type|select|check)$/.test(kind)) {
     await page().handsOn(id, 'holdRow', id).catch(() => {});
     context.rowOf = id;
@@ -2040,7 +2054,7 @@ const one = async (step, context) => {
       throw error.fromPage ? new Surprise(error.message) : error;
     }
     keep(context, met && { ...met, kind: 'upload' });
-    return page().run('pageReader.settle(60, 900)');
+    return page().settle(60, 900);
   }
   if (kind === 'hover' || kind === 'drag') {
     let made = false;
@@ -2072,7 +2086,7 @@ const one = async (step, context) => {
     }
     const onto = kind === 'drag' && !step.by && !drawn && (isId(step.onto) ? known.get(step.onto)?.name : targetOf(step.onto)?.text);
     keep(context, kind === 'drag' && !onto ? { kind: 'end' } : drawn || step.at ? { kind: 'end' } : met && { ...met, kind, onto });
-    return page().handsOn(id, 'quietAfter', mutations).catch(() => {});
+    return kind === 'drag' ? undefined : page().handsOn(id, 'quietAfter', mutations).catch(() => {});
   }
   if (kind === 'check') {
     const state = await page().handsOn(id, 'tick', id);
@@ -2112,10 +2126,9 @@ const one = async (step, context) => {
     }
     await typeInto(id, step, context);
     const kept = !step.enter && String(step.text).trim() && (await page().handsOn(id, 'typedOk', id, '').catch(() => null));
-    page().typed = kept?.value ? { id, text: String(step.text) } : null;
-    page().days ??= new Map();
-    if (kept?.value && kept.value !== '(hidden)' && /\d{4}/.test(step.text)) page().days.set(id, String(step.text));
-    else page().days.delete(id);
+    page().notes.typed = kept?.value ? { id, text: String(step.text) } : null;
+    if (kept?.value && kept.value !== '(hidden)' && /\d{4}/.test(step.text)) page().notes.days.set(id, String(step.text));
+    else page().notes.days.delete(id);
     keep(context, met && { ...met, kind: 'type', text: keptText(met, step.text), enter: step.enter, append: step.append });
     if (!step.enter) return;
     const ready = await page().handsOn(id, 'typedOk', id, '');
@@ -2126,7 +2139,7 @@ const one = async (step, context) => {
     let after = await aftermath(start);
     const quiet = () => !after.moved && !after.sent.length && !after.windows.length && !after.downloads.length;
     if (context.left && quiet() && String(step.text).trim() && (await page().handsOn(id, 'stillHolds', String(step.text)).catch(() => false))) {
-      for (const end = awake() + 700; awake() < end; await wait(40)) if ((await loading(start.cursor)) || (await page().run('location.href').catch(() => '')) !== start.url) break;
+      for (const end = awake() + 700; awake() < end; await wait(40)) if ((await loading(start.cursor)) || (await page().url().catch(() => '')) !== start.url) break;
       after = await aftermath(start);
     }
     recordSent(context, after.sent);
@@ -2174,14 +2187,15 @@ const act = async (kind, id, step, context, bad, met) => {
   const born = await page().handsOn(id, 'born', id).catch(() => 0);
   const inDrawing = step.at && context.touched.has(id);
   const started = Date.now();
-  const tabsBefore = new Set(((await link.call('getUserTabs', {})).tabs || []).map(tab => tab.id));
+  const listed = link.call('getUserTabs', {});
+  listed.catch(() => {});
   const state = await page().handsOn(id, 'tick', id);
-  page().caret = kind === 'click' && (step.at || step.double) ? 'placed' : kind === 'click' && !(await page().handsOn(id, 'isWriting', id).catch(() => true)) ? 'kept' : '';
+  page().notes.caret = kind === 'click' && (step.at || step.double) ? 'placed' : kind === 'click' && !(await page().handsOn(id, 'isWriting', id).catch(() => true)) ? 'kept' : '';
   const text = kind === 'click' && (await page().handsOn(id, 'isText', id).catch(() => false));
   const printed = kind === 'click' && (await page().handsOn(id, 'mayPrint', id).catch(() => false)) ? await page().holdPrint().catch(() => null) : null;
-  const opener = page().opener;
+  const opener = page().notes.opener;
   const choice = kind === 'click' && opener && opener !== id && opener.split('e')[0] === id.split('e')[0] ? await page().handsOn(id, 'choiceIn', id, opener).catch(() => null) : null;
-  page().opener = kind === 'click' ? id : null;
+  page().notes.opener = kind === 'click' ? id : null;
   await stake(context, nameOf(id, step.on), step.button === 'right' ? 'contextmenu' : 'click', step.again);
   try {
     if (step.force) {
@@ -2212,7 +2226,7 @@ const act = async (kind, id, step, context, bad, met) => {
     throw error;
   }
   if (kind === 'click' && !after.downloads.length && !after.moved && (await page().handsOn(id, 'fetches', id).catch(() => false))) {
-    for (const end = Date.now() + 2500; !after.downloads.length && Date.now() < end; await wait(100)) after.downloads = (await page().events(start.cursor)).filter(each => each.method === 'Page.downloadWillBegin').map(each => ({ guid: each.params.guid, url: each.params.url, name: each.params.suggestedFilename || each.params.url }));
+    for (const end = Date.now() + 2500; !after.downloads.length && Date.now() < end; await wait(100)) after.downloads = downloadsIn(await page().events(start.cursor));
   }
   if ((await page().handsOn(id, 'born', id).catch(() => -1)) !== born) after.changed = true;
   await page().handsOn(id, 'bless', id).catch(() => {});
@@ -2249,7 +2263,7 @@ const act = async (kind, id, step, context, bad, met) => {
   const record = () => met?.picked ? keep(context, { ...met, kind: 'select', text: keptText(met, met.picked), effect }) : keep(context, inDrawing ? { kind: 'end' } : met && { ...met, ...(turned && !state.once && turned.on !== state.on ? { kind: 'check', to: turned.on } : { kind: 'click' }), effect, double: step.double, button: /^(right|middle)$/.test(step.button) ? step.button : undefined });
   if (kind === 'click' && state?.on && turned && !turned.on) context.log.push(`${say(targetOf(step.on))} was on already, so this click switched it off`);
   if (after.windows.length) {
-    const key = await followPopup(after.windows, tabsBefore, started);
+    const key = await followPopup(after.windows, listed, started);
     if (key) {
       context.log.push(`a new tab opened, now on ${key}`);
       record();
@@ -2262,7 +2276,7 @@ const act = async (kind, id, step, context, bad, met) => {
     if (lost) context.log.push(`"${choice.picked}" was clicked and its list closed, but [${opener}] still shows "${choice.shown}": the page did not take the choice`);
   }
   const failed = after.sent.find(each => each.status >= 400);
-  if (failed && context.left) await page().run('pageReader.settle(250, 900)').catch(() => {});
+  if (failed && context.left) await page().settle(250, 900).catch(() => {});
   if (failed && context.left) throw Object.assign(new Surprise(`the server answered ${failed.status} to ${failed.text}`), { delivered: true });
   if (state && !state.once && !after.moved) {
     const now = await page().handsOn(id, 'tick', id).catch(() => null);
@@ -2279,7 +2293,7 @@ const act = async (kind, id, step, context, bad, met) => {
     const now = (await page().hands('problems', bad.fields || undefined)).filter(problem => !bad.has(problem));
     const expected = now.length > 0 && missing && (await page().hands('sees', missing).catch(() => false));
     const entry = now.length && kind === 'click' && (await page().handsOn(id, 'isEntry', id).catch(() => false));
-    if (now.length && !after.moved && (entry || expected || /^(type|select|check|form|upload)$/.test(context.next?.do))) context.log.push('the page now asks: ' + unmarked(now.join('; ')));
+    if (now.length && !after.moved && (entry || expected || FILLS.test(context.next?.do))) context.log.push('the page now asks: ' + unmarked(now.join('; ')));
     else if (now.length) throw Object.assign(new Surprise('the page reported a problem: ' + unmarked(now.join('; '))), { delivered: true });
   }
   record();
@@ -2420,7 +2434,7 @@ const interview = async (step, context) => {
     const open = new Map();
     const settled = new Set();
     let left = false;
-    const where = await page().run('location.href');
+    const where = await page().url();
     await page().ready();
     await page().discover(true).catch(() => {});
     const collect = async () => {
@@ -2478,7 +2492,7 @@ const interview = async (step, context) => {
         if (hidden) context.masked.add(answer.a);
         filled.push([field.q, (hidden ? '(hidden)' : outcome) + (step.answers.some(each => each.done && each.q === answer.q && each.a === answer.a) ? ' (from an earlier form)' : '')]);
         acted = true;
-        await page().run('pageReader.settle(30, 300)');
+        await page().settle(30, 300);
         if (field.t !== 'text' && field.t !== 'set') break;
       }
       if (acted) {
@@ -2579,20 +2593,20 @@ const filledIn = (value, context, key) => value.replace(/\{\{([^{}]+)\}\}/g, (wh
 const QUIET = /^(wait|read|expect|scroll|hover)$/;
 const stillThatDay = async next => {
   const mine = page();
-  for (const [id, text] of mine?.days || []) {
+  for (const [id, text] of mine?.notes.days || []) {
     const now = await mine.handsOn(id, 'typedOk', id, text).catch(() => null);
-    if (!now || now.gone || now.otherDay || (!now.focused && /^(click|select|form|goto)$/.test(next))) mine.days.delete(id);
+    if (!now || now.gone || now.otherDay || (!now.focused && /^(click|select|form|goto)$/.test(next))) mine.notes.days.delete(id);
     if (now?.otherDay) throw new Surprise(`${id} was given "${text.slice(0, 40)}", but the page made "${now.value}" of it. Type the date the way the page writes it`);
   }
 };
 const stillTyped = async (context, last) => {
   const mine = page();
-  const typed = mine?.typed;
+  const typed = mine?.notes.typed;
   if (!typed) return;
   const now = await mine.handsOn(typed.id, 'typedOk', typed.id, typed.text).catch(() => null);
-  if (last) mine.typed = null;
+  if (last) mine.notes.typed = null;
   if (!now || now.gone || now.value) return;
-  mine.typed = null;
+  mine.notes.typed = null;
   context.log.push(`the page emptied ${typed.id} again after "${typed.text.slice(0, 40)}" was typed; check that it was taken, or type it again`);
 };
 const steps = async (list, context) => {
@@ -2648,7 +2662,7 @@ const steps = async (list, context) => {
       else error.where = { step, rest: list.slice(index + 1), delivered: !!error.delivered, refused: !!error.refused, trouble: error.trouble, doubt: error.doubt, fields: error.fields, proof: error.proof, half: error.half, held: error.held };
       throw error;
     }
-    if (/^(type|select|check|form|upload)$/.test(step.do) && !step.enter) page().typedIn = await pageBirth();
+    if (FILLS.test(step.do) && !step.enter) page().notes.typedIn = await pageBirth();
     if (index === list.length - 1) await stillThatDay('').catch(error => {
       error.where = { step, rest: [], delivered: true };
       throw error;
@@ -2660,7 +2674,7 @@ const steps = async (list, context) => {
 };
 const pageBirth = () => page().run('performance.timeOrigin').catch(() => 0);
 const hearAgain = async (step, context) => {
-  const lost = !!page().typedIn && page().typedIn === (await pageBirth());
+  const lost = !!page().notes.typedIn && page().notes.typedIn === (await pageBirth());
   const cause = "Chrome had a window of its own over this tab that blocks every click and key (after a sign-in usually 'Change your password', because the password is on a list of leaked ones)";
   if (!(await page().revive().catch(() => false))) throw new Surprise(`${cause}. Leaving the page and coming back did not close it: ask the user to look at the browser window`);
   if (lost) throw new Surprise(`${cause}. It is closed now, by leaving the page and coming back. What was typed here and not saved may be gone: look and fill it in again`);
@@ -2676,7 +2690,7 @@ const hearAgain = async (step, context) => {
 const inset = (value, by) => String(value).replace(/\r?\n/g, '\n' + by);
 const fromRoutine = async (id, values) => {
   const { lesson } = task();
-  const url = await page().run('location.href');
+  const url = await page().url();
   const routine = memory.routine(url, id);
   if (!routine) throw new Error(`no routine "${id}" for this site. ${memory.names(url).join(' | ') || 'None is saved'}`);
   if (lesson) Object.assign(lesson, { ran: routine.name, clean: true, counted: false, values: { ...lesson.values, ...Object.fromEntries(Object.entries(values).flatMap(([name, value]) => (Array.isArray(value) ? value.map((each, index) => [index ? `${name} ${index + 1}` : name, String(plainValue(each))]) : [[name, String(plainValue(value))]]))) } });
@@ -2764,12 +2778,12 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
       repeat = !arrived;
       opening.push(arrived ? `the press on "${old.doubt.label}" had arrived and was not repeated` : `the press on "${old.doubt.label}" had not arrived and was done again`);
     }
-    const settled = repeat && old.choices && list.findIndex(each => each.do === old.step.do && old.choices.includes(targetOf(each.on)?.id));
-    if (settled >= 0 && settled !== false) {
+    const settled = repeat && old.choices ? list.findIndex(each => each.do === old.step.do && old.choices.includes(targetOf(each.on)?.id)) : -1;
+    if (settled >= 0) {
       repeat = false;
       list[settled] = { ...old.step, ...list[settled] };
     }
-    const refill = old.fields?.refill && !old.refilled ? old.fields.refill : [];
+    const refill = old.fields?.refill || [];
     if (refill.length) opening.push(`filled ${refill.length} fields again`);
     list = [...list, ...refill.map(each => ({ ...each, ready: true })), ...(repeat ? [old.step] : []), ...old.rest];
     paused.delete(key);
@@ -2796,11 +2810,11 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   } catch (error) {
     const { step, rest, delivered, refused, trouble, doubt, fields, proof, half, held } = { rest: [], ...error.where };
     if (step?.routine && lesson && !trouble) {
-      if (lesson.clean) memory.stopped(await page().run('location.href').catch(() => lesson.start), step.routine);
+      if (lesson.clean) memory.stopped(await page().url().catch(() => lesson.start), step.routine);
       lesson.clean = false;
     }
     if (step && [step, ...rest].every(each => each.do === 'read' && !each.routine)) learnt();
-    const last = page()?.last;
+    const last = page()?.notes.last;
     pause(context, error);
     plain = TEXT_ONLY.test(trouble || page()?.broken()?.code || '');
     const later = rest.length ? `, which also runs the ${rest.length} later steps` : '';
@@ -2821,7 +2835,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   try {
     const content = [...(await show(await picture({ see: see || context.touched.has('pdf'), touched: context.touched }), head)), ...context.images];
     const { url } = view();
-    return (await page().run('location.href').catch(() => url)) === url ? withMap(content, freshMatches()) : withMap(content, await survey());
+    return (await page().url().catch(() => url)) === url ? withMap(content, freshMatches()) : withMap(content, await survey());
   } catch (error) {
     if (!error.code && !page()?.broken()) throw error;
     return [{ type: 'text', text: `${head}\nThe screen could not be read after that: ${error.message}. look tries again.` }];
@@ -2881,7 +2895,7 @@ const handlers = {
     } else if (url) await open(url, developer);
     else throw new Error('give url, or find for a tab the user has open');
     const mine = task();
-    const at = await page().run('location.href');
+    const at = await page().url();
     if (memory.on && (!mine.lesson || (template && template !== mine.lesson.template))) mine.lesson = { goal, template, values, start: at, trail: [], calls: 0, ran: '', clean: true };
     else if (mine.lesson) mine.lesson.trail.push({ kind: 'goto', to: at, own: true });
     const others = inUse(mine);
@@ -2896,7 +2910,7 @@ const handlers = {
   },
   async act(args) {
     if (args.remember) {
-      const noted = memory.tip(await page().run('location.href'), args.remember);
+      const noted = memory.tip(await page().url(), args.remember);
       if (!args.steps?.length && !args.resume) return [{ type: 'text', text: noted ? 'noted for this site' : 'not noted: notes are switched off, not writable, or this is no web page' }];
     }
     const { job } = here();
@@ -2937,7 +2951,7 @@ const handlers = {
   async find({ queries = [] }) {
     if (!queries.length) throw new Error('find needs "queries": ["words", ...]');
     const paper = await page().paper();
-    if (paper) return [{ type: 'text', text: queries.map(query => `${query}:\n` + (paper.pages.flatMap((sheet, index) => [...sheet.replace(/\s+/g, ' ').matchAll(new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'))].slice(0, 5).map(hit => `page ${index + 1}: …${hit.input.slice(Math.max(0, hit.index - 80), hit.index + 160)}…`)).slice(0, 20).join('\n') || 'no match')).join('\n') }];
+    if (paper) return [{ type: 'text', text: queries.map(query => `${query}:\n` + (paper.pages.flatMap((sheet, index) => [...sheet.replace(/\s+/g, ' ').matchAll(new RegExp(literal(query), 'gi'))].slice(0, 5).map(hit => `page ${index + 1}: …${hit.input.slice(Math.max(0, hit.index - 80), hit.index + 160)}…`)).slice(0, 20).join('\n') || 'no match')).join('\n') }];
     await page().learn();
     const out = [];
     for (const query of queries) {
@@ -2985,12 +2999,13 @@ const reopen = async key => {
   pages.delete(key);
   const made = createPage({ link, tabId: await newTab(), ids: numbersOf(key) });
   await made.prepare();
-  made.last = old.last;
+  made.notes = newTabNotes();
+  made.notes.last = old.notes.last;
   pages.set(key, made);
   here().tab = key;
-  if (old.last?.url) {
-    await dev.begin(made, old.last.url);
-    await made.go(old.last.url);
+  if (old.notes.last?.url) {
+    await dev.begin(made, old.notes.last.url);
+    await made.go(old.notes.last.url);
   }
 };
 let greeted = false;
@@ -3005,11 +3020,11 @@ const greet = async () => {
   const { tabs } = await link.call('inherit', { from: old.agent });
   for (const tabId of tabs) {
     const key = await adopt(tabId);
-    pages.get(key).last = old.tabs.find(tab => tab.id === tabId);
+    pages.get(key).notes.last = old.tabs.find(tab => tab.id === tabId);
     if (tabId === old.front || !here().tab) here().tab = key;
   }
   Object.assign(front.task, { group: old.name });
-  const lines = [`This tool was restarted; its earlier plan is gone, but its tabs are still open: ${[...pages].map(([key, each]) => `${key} ${placeText(each.last)}`).join('; ')}. You are on ${here().tab}.`];
+  const lines = [`This tool was restarted; its earlier plan is gone, but its tabs are still open: ${[...pages].map(([key, each]) => `${key} ${placeText(each.notes.last)}`).join('; ')}. You are on ${here().tab}.`];
   for (const each of pressed) {
     const entry = [...pages].find(([, one]) => one.tabId === each.tabId);
     const found = entry && each.sending ? await entry[1].arrival(each.sending).catch(() => null) : null;
@@ -3027,13 +3042,13 @@ const recover = async name => {
   const mine = page();
   if (!mine) return lines;
   const was = await mine.mend();
-  const last = mine.last;
+  const last = mine.notes.last;
   if (was.flood) lines.push(floodLine(was));
   if (was.code === 'restarted') {
     const lost = [...pages].filter(([key, each]) => key !== here().tab && each.epoch !== link.epoch());
     for (const [key] of lost) forgetTab(key);
     await reopen(here().tab);
-    lines.push(`The browser was closed and started again. ${here().tab} was opened again at ${placeText(last)}; what was typed there before is gone.${lost.length ? ` These tabs are gone: ${lost.map(([key, each]) => `${key} ${placeText(each.last)}`).join('; ')}.` : ''}`);
+    lines.push(`The browser was closed and started again. ${here().tab} was opened again at ${placeText(last)}; what was typed there before is gone.${lost.length ? ` These tabs are gone: ${lost.map(([key, each]) => `${key} ${placeText(each.notes.last)}`).join('; ')}.` : ''}`);
   } else if (was.code === 'closed') {
     const key = here().tab;
     const from = openers.get(key);
@@ -3041,7 +3056,7 @@ const recover = async name => {
     here().tab = pages.has(from) ? from : [...pages.keys()].at(-1) || null;
     const text = `${key} (${placeText(last)}) was closed by the user or by the page itself.`;
     if (!here().tab) throw new Error(`${text} No other tab of yours is open.${last?.url ? ` open {url:${J(last.url)}} opens it again.` : ''}`);
-    if (name !== 'look') throw new Error(`${text} Nothing was done. You are now on ${here().tab} (${placeText(page().last)}).`);
+    if (name !== 'look') throw new Error(`${text} Nothing was done. You are now on ${here().tab} (${placeText(page().notes.last)}).`);
     lines.push(`${text} You are now on ${here().tab}.`);
     await page().mend();
   } else if (was.code === 'outside') lines.push(`Since the last reply ${was.text}.`);
@@ -3084,7 +3099,7 @@ const IDLE = +(process.env.CBB_IDLE || 600) * 1000;
 const KEEP_OPEN = 10;
 const dropIdle = async () => {
   const now = Date.now();
-  const spare = [...pages].filter(([key, each]) => key !== here().tab && !busy.has(key) && !paused.has(key) && !away.has(key) && !stopped.has(key) && now - (each.usedAt || now) > IDLE).sort((a, b) => a[1].usedAt - b[1].usedAt);
+  const spare = [...pages].filter(([key, each]) => key !== here().tab && !busy.has(key) && !paused.has(key) && !away.has(key) && !stopped.has(key) && now - (each.notes.usedAt || now) > IDLE).sort((a, b) => a[1].notes.usedAt - b[1].notes.usedAt);
   const shut = [];
   for (const [key, each] of spare) {
     if (pages.size <= KEEP_OPEN) break;
@@ -3123,7 +3138,7 @@ const execute = async (name, args) => {
     if (lead) error.message = lead + '\n' + error.message;
     throw error;
   }
-  if (page()) page().usedAt = Date.now();
+  if (page()) page().notes.usedAt = Date.now();
   if (name === 'open') lines.push(await locked('link', dropIdle));
   const lead = [...lines, news()].filter(Boolean).join('\n');
   if (lead && content[0]?.type === 'text') content[0] = { ...content[0], text: lead + '\n' + content[0].text };

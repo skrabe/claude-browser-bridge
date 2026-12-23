@@ -18,18 +18,45 @@
     }
     return false;
   };
+  let framed = null;
+  const frameOf = node => {
+    let facts = framed?.get(node);
+    if (facts) return facts;
+    const style = styleOf(node);
+    const position = style.position;
+    facts = {
+      position,
+      parent: T.composedParent(node),
+      floats: position === 'absolute' || position === 'fixed',
+      anchors: style.transform !== 'none' || style.filter !== 'none' || /paint|layout|strict|content/.test(style.contain),
+      clipped: position === 'absolute' && /^rect\((0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)\)$/.test(style.clip),
+      narrow: style.overflowX !== 'visible' && (node.offsetWidth <= 2 || node.offsetHeight <= 2) && node.tagName !== 'BODY' && node.tagName !== 'HTML',
+    };
+    framed?.set(node, facts);
+    return facts;
+  };
+  const inOnePass = work => {
+    if (framed) return work();
+    framed = new Map();
+    try {
+      return T.steadily(work);
+    } finally {
+      framed = null;
+    }
+  };
   const cutOff = element => {
     const root = element.ownerDocument.documentElement;
     const box = element.getBoundingClientRect();
     const view = element.ownerDocument.defaultView;
     if (view && view.parent !== view && (box.bottom <= 0 || box.right <= 0 || ((box.top >= view.innerHeight || box.left >= view.innerWidth) && root.scrollHeight <= view.innerHeight + 2)) && !rolls(element)) return true;
     let afloat = '';
-    for (let node = element.type === 'range' ? T.composedParent(element) : element, climbs = 0; node && climbs < 12; node = T.composedParent(node), climbs++) {
-      const style = styleOf(node);
-      const holds = !afloat || style.transform !== 'none' || style.filter !== 'none' || /paint|layout|strict|content/.test(style.contain) || (afloat === 'absolute' && style.position !== 'static');
-      if (style.position === 'absolute' && /^rect\((0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)\)$/.test(style.clip)) return true;
-      if (style.overflowX !== 'visible' && node !== element && holds && (node.offsetWidth <= 2 || node.offsetHeight <= 2) && node.tagName !== 'BODY' && node.tagName !== 'HTML') return true;
-      if (holds) afloat = /^(absolute|fixed)$/.test(style.position) ? style.position : '';
+    for (let node = element.type === 'range' ? T.composedParent(element) : element, climbs = 0; node && climbs < 12; climbs++) {
+      const facts = frameOf(node);
+      const holds = !afloat || facts.anchors || (afloat === 'absolute' && facts.position !== 'static');
+      if (facts.clipped) return true;
+      if (facts.narrow && node !== element && holds) return true;
+      if (holds) afloat = facts.floats ? facts.position : '';
+      node = facts.parent;
     }
     return false;
   };
@@ -64,7 +91,7 @@
       for (const element of node.querySelectorAll('*')) {
         if (SKIP_TAGS.has(element.tagName)) continue;
         out.push(element);
-        const inner = shadowOf(element) || (element.tagName === 'IFRAME' ? sameOriginDocument(element) : null);
+        const inner = T.innerRoot(element);
         if (inner) visit(inner);
       }
     };
@@ -135,7 +162,7 @@
     const field = deepActive();
     if (!field?.matches('input,textarea,select,[contenteditable]') || element.contains(field) || field.contains(element) || !visible(field)) return false;
     const [own, box] = [element.getBoundingClientRect(), field.getBoundingClientRect()];
-    if (!pressSpot || !within(own, pressSpot) || !within(own, [(box.left + box.right) / 2, (box.top + box.bottom) / 2])) return false;
+    if (!pressSpot || !within(own, pressSpot) || !within(own, T.middleOf(box))) return false;
     return !T.accepts({ element }, T.hitAt(...pressSpot));
   };
   const strayed = (id, before) => {
@@ -277,7 +304,7 @@
   let pool = null;
   const hiddenControls = () => {
     const now = world();
-    now.hidden ||= now.all.filter(element => !shown(element) && !hoverOnly(element) && !element.closest('[inert]') && element.type !== 'hidden').map(element => ({ element, role: kindOf(element) })).filter(item => item.role).map(item => ({ ...item, name: nameFor(item.element, item.role) })).filter(item => item.name);
+    now.hidden ||= inOnePass(() => now.all.filter(element => !shown(element) && !hoverOnly(element) && !element.closest('[inert]') && element.type !== 'hidden').map(element => ({ element, role: kindOf(element) })).filter(item => item.role).map(item => ({ ...item, name: nameFor(item.element, item.role) })).filter(item => item.name));
     return now.hidden;
   };
   const hostOf = element => {
@@ -343,15 +370,17 @@
     if (!now.controls) {
       const began = performance.now();
       now.controls = [];
-      for (const element of now.all) {
-        const role = kindOf(element);
-        if (!role && element.matches('[role=group]') && shown(element) && nameOf(element, 'group') && partsIn(element).length) now.controls.push({ element, role: 'date', name: nameOf(element, 'group') });
-        if (!role || !(shown(element) || hoverOnly(element))) continue;
-        if (element.tagName === 'TEXTAREA' && isSpare(element)) continue;
-        const items = role === 'clickable' && T.hasClickListener(element) ? T.itemsOf(element) : [];
-        if (!items.length) now.controls.push({ element, role, name: nameFor(element, role) });
-        for (const item of items) if (!kindOf(item) && !item.querySelector(CONTROL_SELECTOR) && shown(item)) now.controls.push({ element: item, role, name: nameFor(item, role) });
-      }
+      inOnePass(() => {
+        for (const element of now.all) {
+          const role = kindOf(element);
+          if (!role && element.matches('[role=group]') && shown(element) && nameOf(element, 'group') && partsIn(element).length) now.controls.push({ element, role: 'date', name: nameOf(element, 'group') });
+          if (!role || !(shown(element) || hoverOnly(element))) continue;
+          if (element.tagName === 'TEXTAREA' && isSpare(element)) continue;
+          const items = role === 'clickable' && T.hasClickListener(element) ? T.itemsOf(element) : [];
+          if (!items.length) now.controls.push({ element, role, name: nameFor(element, role) });
+          for (const item of items) if (!kindOf(item) && !item.querySelector(CONTROL_SELECTOR) && shown(item)) now.controls.push({ element: item, role, name: nameFor(item, role) });
+        }
+      });
       now.at = performance.now();
       now.cost += now.at - began;
     }
@@ -776,7 +805,7 @@
   const underList = id => {
     const element = alive(id);
     const box = reachBox(element);
-    const hit = T.hitAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    const hit = T.hitAt(...T.middleOf(box));
     const focused = document.activeElement;
     return !!hit && openers().some(opener => (opener === focused || T.composedContains(opener, focused)) && popupsOf(opener).some(popup => T.composedContains(popup, hit) && !T.composedContains(popup, element)));
   };
@@ -805,7 +834,7 @@
   const noticeOver = id => {
     const element = alive(id);
     const box = reachBox(element);
-    const hit = T.hitAt((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    const hit = T.hitAt(...T.middleOf(box));
     let cover = null;
     for (let node = hit; node?.nodeType === 1 && !T.composedContains(node, element); node = T.composedParent(node)) if (/^(fixed|absolute|sticky)$/.test(styleOf(node).position)) cover = node;
     if (!cover || cover.matches('dialog,[role=dialog],[role=alertdialog]') || cover.querySelector('input,select,textarea,[role=dialog],[role=alertdialog]')) return null;
@@ -826,7 +855,7 @@
   };
   const isBuried = element => {
     const box = reachBox(element);
-    const [x, y] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+    const [x, y] = T.middleOf(box);
     if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
     const hit = T.hitAt(x, y);
     return !!hit && !T.accepts({ element }, hit) && !T.composedContains(hit, element);
@@ -970,7 +999,7 @@
       if (!over.length) return true;
       if (box.top < 0 || box.bottom > innerHeight) item.element.scrollIntoView({ block: 'center', behavior: 'instant' });
       const now = item.element.getBoundingClientRect();
-      const hit = T.hitAt((now.left + now.right) / 2, (now.top + now.bottom) / 2);
+      const hit = T.hitAt(...T.middleOf(now));
       return !hit || T.composedContains(item.element, hit) || !over.some(other => T.composedContains(other.element, hit));
     });
   };
@@ -1227,7 +1256,10 @@
   const calendars = () => {
     const days = world().all.filter(element => /^\d{1,2}$/.test((element.textContent || '').trim()) && +element.textContent > 0 && +element.textContent < 32 && visible(element) && ![...element.children].some(child => (child.textContent || '').trim()));
     const held = new Map();
-    if (days.length >= 28) for (const day of days) for (let node = day; node; node = T.composedParent(node)) held.set(node, held.get(node)?.concat(day) || [day]);
+    if (days.length >= 28) for (const day of days) for (let node = day; node; node = T.composedParent(node)) {
+      if (!held.has(node)) held.set(node, []);
+      held.get(node).push(day);
+    }
     const full = [...held].filter(([, own]) => own.length >= 28).map(([box]) => box);
     const outer = new Set(full.map(box => T.composedParent(box)));
     const out = full.filter(box => !outer.has(box)).map(box => ({ box, days: held.get(box) }));
@@ -1656,8 +1688,11 @@
     return [];
   };
   const listed = () => {
-    const found = world().all.filter(element => (element.matches(OPTION) || kindOf(element)) && visible(element));
-    const extra = found.filter(element => !element.matches(OPTION + ',' + CONTROL_SELECTOR) && !found.some(other => other !== element && element.contains(other))).flatMap(stacked);
+    const { all } = world();
+    const found = inOnePass(() => all.filter(element => (element.matches(OPTION) || kindOf(element)) && visible(element)));
+    const holders = new Set();
+    for (const each of found) for (let node = each.parentNode; node && !holders.has(node); node = node.parentNode) holders.add(node);
+    const extra = found.filter(element => !element.matches(OPTION + ',' + CONTROL_SELECTOR) && !holders.has(element)).flatMap(stacked);
     return found.concat(extra);
   };
   let before = new Set();
@@ -1795,8 +1830,9 @@
     for (let start = 0; start < bytes.length; start += 8192) binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
     return btoa(binary);
   };
+  const bitmapOf = picture => createImageBitmap(new Blob([Uint8Array.from(atob(picture), letter => letter.charCodeAt(0))], { type: 'image/jpeg' }));
   const resized = async (picture, [width, height]) => {
-    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), letter => letter.charCodeAt(0))], { type: 'image/jpeg' }));
+    const bitmap = await bitmapOf(picture);
     if (bitmap.width === width) return picture;
     const canvas = new OffscreenCanvas(width, height);
     const paint = canvas.getContext('2d');
@@ -1805,7 +1841,7 @@
     return jpegOf(canvas, 0.8);
   };
   const sheet = async (picture, cells, scale) => {
-    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), letter => letter.charCodeAt(0))], { type: 'image/jpeg' }));
+    const bitmap = await bitmapOf(picture);
     const big = cells.filter(cell => cell.width > 120 || cell.height > 120);
     const small = cells.filter(cell => !big.includes(cell));
     const width = Math.max(360, ...big.map(cell => cell.width));
@@ -2007,25 +2043,26 @@
         if (state != null && now != null && now !== state) send({ number, turn: 'check', to: now });
       }, 250);
     };
+    const metOn = (element, kind) => {
+      const item = controls().find(each => each.element === element);
+      return item && meet(item, kind);
+    };
     const input = event => {
       const element = event.composedPath()[0];
       if (!event.isTrusted || !element.closest) return;
       const field = element.closest(TEXT);
       if (!field || open.has(field)) return;
-      const item = controls().find(each => each.element === field);
-      const met = item && meet(item, 'type');
+      const met = metOn(field, 'type');
       if (met) open.set(field, met);
     };
     const change = event => {
       const element = event.composedPath()[0];
       if (!event.isTrusted) return;
       if (element.tagName === 'SELECT') {
-        const item = controls().find(each => each.element === element);
-        const met = item && meet(item, 'select');
+        const met = metOn(element, 'select');
         if (met) for (const each of element.selectedOptions) send(told(met, { kind: 'select', text: clean(each.label) }));
       } else if (element.type === 'file') {
-        const item = controls().find(each => each.element === element);
-        const met = item && meet(item, 'upload');
+        const met = metOn(element, 'upload');
         if (met) send(told(met, { kind: 'upload' }));
       } else flush(element);
     };
@@ -2034,8 +2071,7 @@
       const field = event.composedPath()[0].closest?.(TEXT);
       if (!field || field.tagName === 'TEXTAREA' || field.isContentEditable) return;
       if (!open.has(field)) {
-        const item = controls().find(each => each.element === field);
-        const met = item && meet(item, 'type');
+        const met = metOn(field, 'type');
         if (met) open.set(field, met);
       }
       flush(field, true);
@@ -2696,7 +2732,7 @@
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
-    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
+    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
       const words = low(query).split(' ').filter(Boolean);

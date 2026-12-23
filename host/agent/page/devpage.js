@@ -48,11 +48,12 @@
     const cut = /hidden|clip/.test(style.overflowX + (bodyStyle?.overflowX || ''));
     if (wide <= view + 1) return null;
     const boxes = new Map();
-    const textRight = element => Math.max(-Infinity, ...[...element.childNodes].filter(node => node.nodeType === 3 && node.data.trim()).map(node => {
+    const textBoxes = element => [...element.childNodes].filter(node => node.nodeType === 3 && node.data.trim()).map(node => {
       const range = document.createRange();
       range.selectNodeContents(node);
-      return range.getBoundingClientRect().right;
-    }));
+      return range.getBoundingClientRect();
+    });
+    const textRight = element => Math.max(-Infinity, ...textBoxes(element).map(box => box.right));
     const escaping = [];
     for (const element of everything()) {
       const box = element.getBoundingClientRect();
@@ -68,11 +69,7 @@
       const style = getComputedStyle(element);
       return element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     };
-    const textEnd = element => Math.max(0, ...[...element.childNodes].filter(node => node.nodeType === 3 && node.data.trim()).map(node => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      return range.getBoundingClientRect().width;
-    }));
+    const textEnd = element => Math.max(0, ...textBoxes(element).map(box => box.width));
     const forces = element => {
       const width = element.getBoundingClientRect().width;
       const parent = parentOf(element);

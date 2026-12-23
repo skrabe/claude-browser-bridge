@@ -3,10 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { alikeness, harmless, distil, listing, matching, place, worthKeeping } from './routines.mjs';
 import { store } from './vault.mjs';
+import { tidy } from './text.mjs';
 
 const DIR = process.env.CBB_NOTES === '0' ? null : process.env.CBB_NOTES || path.join(os.homedir(), '.claude-browser-bridge/sites');
 const TIPS = 8;
-const squeeze = (text, size) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, size);
+const squeeze = (text, size) => tidy(text).slice(0, size);
 const today = () => new Date().toISOString().slice(0, 10);
 
 const written = ({ site, tips, routines }) => {
