@@ -1768,7 +1768,8 @@ const changesNow = async (context, screen) => {
     const [from, to] = both.map(value => (skip > 24 ? '…' + value.slice(skip) : value)).map(value => (value.length > 40 ? value.slice(0, 40) + '…' : value || '(empty)'));
     lines.push(`${each.name ? `${each.name}: ` : ''}${from} -> ${to}`);
   }
-  return lines.length ? `changed: ${lines.slice(0, 20).join(' · ')}${lines.length > 20 ? ` · and ${lines.length - 20} more` : ''}` : '';
+  const told = [...Map.groupBy(lines, line => line)].map(([line, same]) => (same.length > 1 ? `${line} (×${same.length})` : line));
+  return told.length ? `changed: ${told.slice(0, 20).join(' · ')}${told.length > 20 ? ` · and ${told.length - 20} more` : ''}` : '';
 };
 const handle = async (kind, id, step, context, { met, drawn, point }) => {
   if (kind === 'upload') return sendFiles(id, step, context, met);
@@ -1920,6 +1921,7 @@ const refilled = async (id, context, label) => {
   for (const end = awake() + 500; !again.length && awake() < end; await wait(50)) again = await lost();
   if (again.length) throw new Surprise(`the page keeps emptying ${names(again)} after it was filled, so ${J(label)} was not pressed`);
   context.log.push(`the page had emptied ${names(gone)}, so ${gone.length > 1 ? 'they were' : 'it was'} filled again before ${J(label)} was pressed`);
+  return true;
 };
 const act = async (kind, id, step, context, bad, met) => {
   if (kind === 'click') await refilled(id, context, nameOf(id, step.on));

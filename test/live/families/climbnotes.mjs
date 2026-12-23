@@ -22,6 +22,7 @@ export const pages = {
   crumbs: `<title>Crumbs</title><nav><button onclick="out.textContent='nav'">Issues 57</button><button>Boards</button></nav><main><button onclick="out.textContent='crumb'">Issues</button><h1>Issue 5</h1><button onclick="dlg.hidden=false">Add tag</button><p id=out></p></main><div id=dlg hidden style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name"><button>Store</button></div>`,
   wiped: `<title>Wiped</title><h1>Tags</h1><p id=out></p><div id=app></div><script>let open=false;function draw(){app.innerHTML='<button onclick="open=true;draw()">New tag</button>'+(open?'<div style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name" oninput="clearTimeout(window.z);z=setTimeout(draw,30)"><button onclick="out.textContent+=t.value?t.value+\\' \\':\\'none \\';open=false;draw()">Store</button></div>':'')}draw()</script>`,
   records: `<title>Records</title><h1>Records</h1><div id=app></div><script>const held={A:'Annual',B:'Pre-Op'};let at='';function draw(){app.innerHTML=Object.keys(held).map(k=>'<button onclick="at=\\''+k+'\\';draw()">Edit '+k+'</button>').join('')+(at?'<div><label>Tags <input id=g value="'+held[at]+'"></label><button onclick="held[at]=g.value;at=\\'\\';draw()">Store</button></div>':'')}draw()</script>`,
+  glide: `<title>Glide</title><h1>Tags</h1><p id=out></p><div id=app></div><script>let open=true;function draw(){app.innerHTML=open?'<div style="position:fixed;inset:0;background:#fff;z-index:9"><h2>New tag</h2><input id=t placeholder="Tag name"><button id=go>Store</button></div>':'';if(open){go.onmouseenter=()=>{if(!window.once){once=1;draw()}};go.onclick=()=>{out.textContent+=t.value||'none';open=false;draw()}}}draw()</script>`,
   idle: `<title>Idle</title><h1>Idle</h1><button>Home</button><p>Saved text</p>`,
   long: `<title>Same</title><h1>Same</h1><main><p>${'The same words stand here for every row. '.repeat(5)}</p></main><button onclick="1">One</button>`,
 };
@@ -108,5 +109,9 @@ export const cases = [
   ['the same field of two records is told apart', 'records', async ({ act, ok }) => {
     const reply = await act({ do: 'click', on: 'Edit A' }, { do: 'type', on: 'Tags', text: 'Annual, Seen' }, { do: 'click', on: 'Store' }, { do: 'click', on: 'Edit B' }, { do: 'type', on: 'Tags', text: 'Pre-Op, Seen' }, { do: 'click', on: 'Store' });
     ok('two', /Tags: Annual -> Annual, Seen/.test(reply.s) && /Tags: Pre-Op -> Pre-Op, Seen/.test(reply.s), reply.s);
+  }],
+  ['text wiped while the mouse is on its way is put back too', 'glide', async ({ act, js, ok }) => {
+    const reply = await act({ do: 'type', on: 'Tag name', text: 'Blue' }, { do: 'click', on: 'Store' });
+    ok('kept', (await js('out.textContent')) === 'Blue', reply.s);
   }],
 ];

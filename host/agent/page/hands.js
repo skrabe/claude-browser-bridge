@@ -3278,6 +3278,10 @@
     return true;
   };
   const FORMS = 'form,dialog,[role=dialog],[role=alertdialog]';
+  const afloat = element => {
+    for (let node = element; node && node !== document.body; node = T.composedParent(node)) if (styleOf(node).position === 'fixed') return node;
+    return null;
+  };
   const emptied = (ids, by) => {
     const from = by ? alive(by) : deepActive();
     if (!from || (by && !isEntry(by) && !/^(button|clickable)$/.test(kindOf(from) || roleOf(from)))) return [];
@@ -3286,7 +3290,7 @@
       if (!was || was.field.deref()?.isConnected) return [];
       try {
         const field = fieldIn(alive(id));
-        const together = [from.closest(FORMS), field.closest(FORMS), world().modal].some(box => !!box && box.contains(from) && box.contains(field));
+        const together = [from.closest(FORMS), field.closest(FORMS), world().modal, afloat(field)].some(box => !!box && box.contains(from) && box.contains(field));
         return together && !field.value && visible(field) && !field.disabled && !field.readOnly && timesShown(was.value) <= was.shown ? [{ id, value: was.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }] : [];
       } catch {
         return [];
