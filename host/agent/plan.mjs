@@ -7,6 +7,50 @@ export const isId = value => typeof value === 'string' && /^(f\d+)?e\d+$/.test(v
 export const PLACES = /^(main|nav|navigation|header|footer|aside|dialog)$/;
 export const FILLS = /^(type|select|check|upload|form)$/;
 const POINTED = /^(click|hover|check|select|type|drag|read|upload|scroll|press)$/;
+const SHOWN_ID = /^\s*\[((?:f\d+)?e\d+)\](?:\s+\p{L}.*)?\s*$/u;
+const bareId = value => (typeof value === 'string' ? SHOWN_ID.exec(value)?.[1] ?? value : value);
+const POINTERS = ['on', 'in', 'near', 'onto', 'next', 'see', 'until'];
+const idIn = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return bareId(value);
+  const { ref, ...rest } = value;
+  const out = { ...rest, ...(ref !== undefined && rest.id === undefined && { id: ref }) };
+  for (const key of ['id', 'css']) if (key in out) out[key] = bareId(out[key]);
+  if (isId(out.css)) {
+    out.id ??= out.css;
+    delete out.css;
+  }
+  for (const key of ['in', 'near', 'see', 'on', 'not']) if (key in out) out[key] = idIn(out[key]);
+  return isId(out.id) && Object.keys(out).length === 1 ? out.id : out;
+};
+const lifted = (step, key) => {
+  const { maybe, secs, ...rest } = step[key];
+  return { ...step, [key]: rest, ...(maybe !== undefined && step.maybe === undefined && { maybe }), ...(secs !== undefined && step.secs === undefined && { secs }) };
+};
+const settled = given => {
+  let step = { ...given };
+  for (const key of POINTERS) {
+    if (step[key] === undefined) continue;
+    step[key] = idIn(step[key]);
+    if (/^(on|see|until)$/.test(key) && step[key] && typeof step[key] === 'object' && !Array.isArray(step[key])) step = lifted(step, key);
+  }
+  if (step.do === 'each' && step.of === undefined && Array.isArray(step.on)) {
+    step.of = step.on;
+    delete step.on;
+  }
+  if (Array.isArray(step.of)) step.of = step.of.map(idIn);
+  if (step.do === 'dialog' && step.see !== undefined && isEmpty(step.see)) delete step.see;
+  if (step.do === 'type' && step.clear === true && step.text === undefined && step.value === undefined) step.text = '';
+  if (step.do === 'type' && step.text !== undefined) delete step.clear;
+  if (/^(wait|expect|if)$/.test(step.do) && step.see === undefined && step.on === undefined) {
+    const { maybe, ...asked } = Object.fromEntries(Object.entries(step).filter(([name]) => CONDITION.has(name)));
+    if (Object.keys(asked).some(name => name !== 'gone' && name !== 'which')) {
+      for (const name of Object.keys(asked)) delete step[name];
+      step.see = asked;
+    }
+  }
+  return step;
+};
+const isEmpty = value => (typeof value === 'string' ? !value.trim() : !value || Object.values(value).every(each => each === '' || each == null));
 const SAME_SETTING = { selector: 'css', ref: 'on', id: 'on', target: 'on', element: 'on' };
 const aimed = step => {
   if (!POINTED.test(step.do)) return step;
@@ -18,9 +62,9 @@ const aimed = step => {
   if (step.on != null) return step;
   const { css, text, ...rest } = step;
   if (css != null) return { ...rest, ...(text != null && { text }), on: { css } };
-  if (typeof text === 'string' && /^(click|hover|check)$/.test(step.do)) return { ...rest, on: { text } };
+  if (typeof text === 'string' && /^(click|hover|check|read)$/.test(step.do)) return { ...rest, on: { text } };
   if (/^(click|hover)$/.test(step.do) && step.at?.length === 2) return { ...rest, on: { point: step.at } };
-  if (/^(click|hover|check|type|select|upload)$/.test(step.do) && (step.role || step.near)) return { ...step, on: {} };
+  if (/^(click|hover|check|type|select|upload|read)$/.test(step.do) && (step.role || step.near)) return { ...step, on: {} };
   return step;
 };
 export const targetOf = on => (typeof on === 'string' ? (isId(on) ? { id: on } : PLACES.test(on) ? { role: on } : { text: on }) : on);
@@ -29,10 +73,11 @@ const CONDITION = new Set(['text', 'role', 'near', 'id', 'is', 'in', 'css', 'url
 const STEP = TOOLS.find(tool => tool.name === 'act').inputSchema.properties.steps.items.properties;
 const SETTINGS = new Set(Object.keys(STEP));
 const KINDS = new Set(STEP.do.enum);
-const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['on', 'then'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
+const NEEDS = { upload: ['files'], type: ['text'], select: ['text'], press: ['key'], goto: ['url'], js: ['code'], each: ['then'], repeat: ['then'], first_of: ['cases'], if: ['see'], expect: ['see'] };
 export const conditionOf = value => {
   if (typeof value !== 'object' || !value) return typeof value === 'string' && value.trim() ? value : wrongCondition(value);
-  const { see, on, not, ...rest } = value;
+  const { see, on, not, maybe, secs, ...given } = value;
+  const rest = Object.fromEntries(Object.entries(given).filter(([, each]) => !isEmpty(typeof each === 'object' ? each : String(each ?? ''))));
   if (not) return { ...asObject(conditionOf(not)), gone: true };
   const inner = see ?? on;
   const whole = inner === undefined ? rest : { ...asObject(conditionOf(inner)), ...rest };
@@ -45,13 +90,14 @@ const wrongCondition = value => {
 };
 export const tidy = (list, notes) => [].concat(list || []).map(given => {
   if (!given || typeof given !== 'object') throw new Error(`${J(given)} is not a step. Nothing was done. A step looks like {do:"click", on:"e12"}`);
-  const step = aimed({ ...given });
+  const step = aimed(settled(given));
   if (!KINDS.has(step.do)) throw new Error(`there is no step ${J(step.do ?? '')}. Nothing was done. The steps are: ${[...KINDS].join(', ')}`);
   if (/^(if|wait|expect)$/.test(step.do) && step.see === undefined && step.on !== undefined) {
     step.see = step.on;
     delete step.on;
   }
   const missing = (NEEDS[step.do] || []).filter(name => step[name] == null);
+  if (step.do === 'each' && step.on == null && !step.of?.length) missing.unshift('on or of');
   if (missing.length) throw new Error(`${step.do} needs ${missing.map(name => `"${name}"`).join(' and ')}: ${J(given)}. Nothing was done`);
   for (const key of Object.keys(step)) if (!SETTINGS.has(key) && !new RegExp(`\\b${key}\\b`).test(GUIDE[step.do] || '')) notes.push(`"${key}" means nothing on ${step.do} and was ignored`);
   if (step.see !== undefined && typeof step.see !== 'boolean') step.see = conditionOf(step.see);

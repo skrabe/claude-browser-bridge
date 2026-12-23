@@ -42,7 +42,7 @@ const step = {
     text: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }, enter: { type: 'boolean' }, append: { type: 'boolean' }, to: { description: 'check: true or false. scroll: "top", "end", "left" or "right"', anyOf: [{ type: 'boolean' }, { type: 'string' }] }, sideways: { type: 'boolean' }, key: { type: 'string' }, times: { type: 'integer' }, url: { type: 'string' }, tab: { type: 'string' }, pages: { type: 'number' },
     maybe: { type: 'boolean' }, accept: { type: 'boolean' }, secs: { type: 'number' },
     see: { description: 'Text on the page, or {text, role, near, in, is, css, url, title, gone}', anyOf: [{ type: 'string' }, { type: 'object' }] },
-    then: nested, else: nested, cases: nested, max: { type: 'integer' },
+    then: nested, of: { type: 'array', items: either }, else: nested, cases: nested, max: { type: 'integer' },
     onto: either, by: { type: 'array', items: { anyOf: [{ type: 'number' }, { type: 'array', items: { type: 'number' } }] } }, from: { type: 'array', items: { type: 'number' } }, at: { type: 'array', items: { type: 'number' } }, double: { type: 'boolean' }, button: { type: 'string', enum: ['left', 'right', 'middle'] },
     files: { type: 'array', items: { type: 'string' } }, force: { type: 'boolean' }, again: { type: 'boolean' }, code: { type: 'string' },
     answers: { type: 'array', items: { type: 'object', properties: { q: { type: 'string' }, a: { type: 'string' } }, required: ['q', 'a'] } }, in: either, next: either, until: either, as: { type: 'string' }, urls: { type: 'array', items: either }, keep: { type: 'boolean' }, links: { type: 'boolean' }, ask: { type: 'string' },
