@@ -200,7 +200,7 @@ reply = await act({ do: 'click', on: { text: 'Save price', role: 'link|button' }
 check('a window of the browser over the tab: says so', /window of its own/.test(reply.s), reply);
 socket.close();
 reply = await act({ do: 'read', on: 'Price' }, { do: 'type', on: 'Price', text: '7' }, { do: 'read', on: 'Price' });
-check('two reads of the same thing are both kept', /before step 3\): 149\.5/.test(reply.s) && /Price": 7/.test(reply.s), reply);
+check('two reads of the same thing are both kept', /\(step 1\): 149\.5/.test(reply.s) && /Price" \(step 3\): 7/.test(reply.s), reply);
 await agent.call('open', { url: base + '/three' });
 reply = await act({ do: 'click', on: 'Project' });
 check('a list drawn outside its dialog is read', /option "Dolorem"/.test(reply.s), reply);

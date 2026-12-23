@@ -38,6 +38,9 @@ same('a condition beside do', { do: 'expect', text: 'Saved', role: 'status' }, {
 same('clear on type', { do: 'type', on: 'e1', clear: true }, { do: 'type', on: 'e1', text: '' });
 same('of on each', { do: 'each', of: ['A', '[e4]'], then: [{ do: 'click', on: '$it' }] }, { do: 'each', of: ['A', 'e4'], then: [{ do: 'click', on: '$it' }] });
 same('a list as on of each', { do: 'each', on: ['A', 'B'], then: [{ do: 'click', on: '$it' }] }, { do: 'each', then: [{ do: 'click', on: '$it' }], of: ['A', 'B'] });
+same('a loop over items with {{item}}', { do: 'each', items: ['A'], then: [{ do: 'click', on: { text: '{{item}}' } }] }, { do: 'each', then: [{ do: 'click', on: { text: '$it' } }], of: ['A'] });
+same('a name that was read stays', { do: 'each', of: ['A'], then: [{ do: 'read', on: '$it', as: 'item' }, { do: 'type', on: 'e1', text: '{{item}}' }] }, { do: 'each', of: ['A'], then: [{ do: 'read', on: '$it', as: 'item' }, { do: 'type', on: 'e1', text: '{{item}}' }] });
+same('choose with an option', { do: 'choose', on: 'Reason', option: 'Moved' }, { do: 'select', on: 'Reason', text: 'Moved' });
 refused('each without anything to go over', () => tidy({ do: 'each', then: [] }, []), /each needs "on or of"/);
 refused('each over an empty list', () => tidy({ do: 'each', of: [], then: [] }, []), /each needs/);
 refused('type without text', () => tidy({ do: 'type', on: 'e1', maybe: true }, []), /type needs "text"/);

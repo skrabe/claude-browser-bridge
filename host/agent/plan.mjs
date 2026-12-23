@@ -26,8 +26,18 @@ const lifted = (step, key) => {
   const { maybe, secs, ...rest } = step[key];
   return { ...step, [key]: rest, ...(maybe !== undefined && step.maybe === undefined && { maybe }), ...(secs !== undefined && step.secs === undefined && { secs }) };
 };
-const settled = given => {
+const OTHER_NAMES = { fill: 'type', choose: 'select', pick: 'select', uncheck: 'check', navigate: 'goto' };
+const loopWord = value => (typeof value === 'string' ? value.replace(/\{\{\s*(it|item)\s*\}\}/g, '$it') : Array.isArray(value) ? value.map(loopWord) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, loopWord(inner)])) : value);
+const settled = (given, names) => {
   let step = { ...given };
+  if (!KINDS.has(step.do) && OTHER_NAMES[step.do]) {
+    if (step.do === 'uncheck') step.to = false;
+    step.do = OTHER_NAMES[step.do];
+  }
+  if (step.do === 'select' && step.option !== undefined && step.text === undefined) {
+    step.text = step.option;
+    delete step.option;
+  }
   for (const key of POINTERS) {
     if (step[key] === undefined) continue;
     step[key] = idIn(step[key]);
@@ -37,6 +47,12 @@ const settled = given => {
     step.of = step.on;
     delete step.on;
   }
+  if (step.do === 'each' && step.of === undefined && step.on === undefined) for (const name of ['items', 'values', 'list']) if (Array.isArray(step[name])) {
+    step.of = step[name];
+    delete step[name];
+    break;
+  }
+  if (step.do === 'each' && step.then && !/"as":"(it|item)"/.test(names)) step.then = loopWord(step.then);
   if (Array.isArray(step.of)) step.of = step.of.map(idIn);
   if (step.do === 'dialog' && step.see !== undefined && isEmpty(step.see)) delete step.see;
   if (step.do === 'type' && step.clear === true && step.text === undefined && step.value === undefined) step.text = '';
@@ -88,9 +104,9 @@ const asObject = value => (typeof value === 'string' ? (isId(value) ? { id: valu
 const wrongCondition = value => {
   throw new Error(`${J(value)} is not something to look for. Nothing was done. Give text that is on the page, or {text, role, near, in, is, css, url, title, gone}`);
 };
-export const tidy = (list, notes) => [].concat(list || []).map(given => {
+export const tidy = (list, notes, names = J(list ?? null)) => [].concat(list || []).map(given => {
   if (!given || typeof given !== 'object') throw new Error(`${J(given)} is not a step. Nothing was done. A step looks like {do:"click", on:"e12"}`);
-  const step = aimed(settled(given));
+  const step = aimed(settled(given, names));
   if (!KINDS.has(step.do)) throw new Error(`there is no step ${J(step.do ?? '')}. Nothing was done. The steps are: ${[...KINDS].join(', ')}`);
   if (/^(if|wait|expect)$/.test(step.do) && step.see === undefined && step.on !== undefined) {
     step.see = step.on;
@@ -102,8 +118,8 @@ export const tidy = (list, notes) => [].concat(list || []).map(given => {
   for (const key of Object.keys(step)) if (!SETTINGS.has(key) && !new RegExp(`\\b${key}\\b`).test(GUIDE[step.do] || '')) notes.push(`"${key}" means nothing on ${step.do} and was ignored`);
   if (step.see !== undefined && typeof step.see !== 'boolean') step.see = conditionOf(step.see);
   if (step.until !== undefined) step.until = conditionOf(step.until);
-  for (const key of ['then', 'else']) if (step[key]) step[key] = tidy(step[key], notes);
-  if (step.urls) step.urls = [].concat(step.urls).map(each => (each?.then ? { ...each, then: tidy(each.then, notes) } : each));
-  if (step.cases) step.cases = step.cases.map(({ on, ...each }) => ({ ...each, see: conditionOf(each.see ?? on), then: tidy(each.then, notes) }));
+  for (const key of ['then', 'else']) if (step[key]) step[key] = tidy(step[key], notes, names);
+  if (step.urls) step.urls = [].concat(step.urls).map(each => (each?.then ? { ...each, then: tidy(each.then, notes, names) } : each));
+  if (step.cases) step.cases = step.cases.map(({ on, ...each }) => ({ ...each, see: conditionOf(each.see ?? on), then: tidy(each.then, notes, names) }));
   return step;
 });

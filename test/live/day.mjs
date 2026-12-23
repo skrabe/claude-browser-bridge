@@ -112,7 +112,7 @@ check('one line per checkbox, count apart', said.includes('checkbox "2 121"') &&
 said = await act({ do: 'check', on: { text: '2', role: 'checkbox' } }, { do: 'check', on: { text: '3', role: 'checkbox' } }, { do: 'js', code: 'r2.checked + "," + r3.checked' });
 check('ids survive changing counts', said.includes('true,true'), said);
 said = await open('/frozen');
-check('pointer-events off is no dialog', !said.includes('dialog or menu is open'), said);
+check('pointer-events off is no dialog', !said.includes('cannot be used until it closes'), said);
 said = await open('/wall');
 check('open declines the cookie wall', said.includes('247 flats') && !said.includes('Akzeptieren'), said);
 await open('/slots');
