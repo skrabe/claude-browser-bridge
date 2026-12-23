@@ -523,7 +523,9 @@ const resolve = async (on, context, { maybe, secs, idle, asleep, do: act } = {})
       if (hidden) throw new Surprise(`${say(target)} is on the page but not shown${hidden.n > 1 ? `, in ${hidden.n} places${hidden.places.length ? ' (' + hidden.places.join('; ') + ')' : ''}: say which one with near` : ', also not when the mouse is over its place'}${hidden.opener ? `. It is probably opened by ${hidden.opener}` : ''}`);
       const like = await page().hands('similar', target);
       const dialog = await behindDialog();
-      throw new Surprise(`no ${say(target)} appeared${dialog || (await unknownPlace(target.in))}${like.length ? '. Closest:\n' + like.join('\n') : ''}`);
+      const there = !like.length && target.reads && target.role && !target.text ? await page().hands('headingsShown').catch(() => null) : null;
+      const instead = there?.names.length ? `. On the page: ${there.names.map(name => `"${name}"`).join(', ')}${there.more ? ` and ${there.more} more` : ''} (read takes these names)` : '';
+      throw new Surprise(`no ${say(target)} appeared${dialog || (await unknownPlace(target.in))}${like.length ? '. Closest:\n' + like.join('\n') : instead}`);
     }
     await wait(70);
   }
@@ -1435,7 +1437,7 @@ const beforeReads = async (step, later) => {
   for (const next of reads) {
     const on = readTarget(next);
     const found = /\{\{/.test(J(on)) ? null : await pickAnywhere(wantedFor('read', on)).catch(() => null);
-    const text = found?.n === 1 && found.id ? await page().handsOn(found.id, 'valueOf', found.id, { links: !!next.links, max: next.max }).catch(() => undefined) : undefined;
+    const text = found?.n === 1 && found.id ? await page().handsOn(found.id, 'valueOf', found.id, { links: !!next.links, max: next.max, ids: true }).catch(() => undefined) : undefined;
     if (text !== undefined) texts.set(J(targetOf(on)), text);
   }
   return texts.size ? { texts, kind: step.do, at: awake(), cursor: await page().cursor() } : null;
@@ -1605,10 +1607,11 @@ const typeAt = async (id, step, context, { met, bad }) => {
   if (/^e/.test(id) && !after.moved && !after.changed && !after.sent.length && !after.downloads.length && !after.windows.length) context.log.push(`the page did not react to typing in ${id} and pressing Enter, so it may not have kept the value`);
   return context.left ? newProblems(bad, context) : undefined;
 };
+const withIds = context => !context.looping && !context.mute;
 const readAt = async (id, step, context, asked) => {
   try {
     const stale = page().notes.stale?.texts.get(J(targetOf(asked)));
-    const read = async () => ((await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : contentOf(id, { links: !!step.links, max: step.max }));
+    const read = async () => ((await page().handsOn(id, 'editorOf', id)) === 'code' ? unmarked((await readCode(id)).slice(0, step.max || 8000)) : contentOf(id, { links: !!step.links, max: step.max, ids: withIds(context) }));
     if (stale !== undefined) await spinnerGone();
     let text = await read();
     if (stale !== undefined && text === stale) {
@@ -1639,7 +1642,7 @@ const readChoices = async (step, context, error) => {
   const parts = [];
   const share = Math.max(1500, Math.round((step.max || 6000) / (target.css || target.role ? 1 : error.choices.length)));
   for (const each of error.choices) {
-    const text = await contentOf(each, { links: !!step.links, max: share });
+    const text = await contentOf(each, { links: !!step.links, max: share, ids: withIds(context) });
     if (!text.trim() || parts.some(part => part.text.includes(text.trim()))) continue;
     parts.push({ text, line: `${known.get(each)?.name || each}:\n${text}` });
   }
@@ -1911,12 +1914,13 @@ const insert = (value, context, key) => {
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, NESTED.test(name) ? inner : insert(inner, context, name)]));
 };
+const withoutIds = value => String(value).replace(/\[(?:f\d+)?e\d+\] ?/g, '');
 const filledIn = (value, context, key) => value.replace(/\{\{([^{}]+)\}\}/g, (whole, inside) => {
     const name = inside.trim();
     const secret = /^secret\.(.*)$/.exec(name)?.[1];
     const notes = context.notes;
     const known = secret ? more.secret(secret) : Object.hasOwn(notes, name) ? notes[name] : context.given[name];
-    if (known != null) return key === 'code' ? quoted(String(known)) : String(known);
+    if (known != null) return key === 'code' ? quoted(withoutIds(known)) : withoutIds(known);
     if (secret) throw new Surprise(`there is no secret "${secret}". ${more.secretNames().length ? 'Kept: ' + more.secretNames().join(', ') : 'None is kept (they are forgotten when this tool restarts)'}. Nothing was typed`);
     if (context.reads.has(name)) throw new Surprise(`nothing has been read as "${name}" yet`);
     if (key !== 'code' && !context.log.some(each => each.startsWith(whole))) context.log.push(`${whole} is no name of something read, so it was used as it is written${Object.keys(notes).length ? `. Read so far: ${Object.keys(notes).join(', ')}` : ''}`);

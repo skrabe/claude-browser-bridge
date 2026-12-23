@@ -304,7 +304,7 @@
     if (T.hasMenu(element)) return 'right-click area';
     if (/^(HTML|BODY|IFRAME)$/.test(element.tagName) || (element.tagName === 'LABEL' && element.control)) return '';
     const toggle = T.toggleKind(element);
-    if (toggle && (styleOf(element).cursor === 'pointer' || T.hasClickListener(element))) return toggle;
+    if (toggle && (styleOf(element).cursor === 'pointer' || T.hasClickListener(element) || T.drawnOff(element))) return toggle;
     const cursor = styleOf(element).cursor;
     const parent = element.parentElement;
     const outer = parent ? styleOf(parent).cursor : '';
@@ -315,7 +315,7 @@
     if (cursor === 'pointer' && T.looksLinked(element) && ![...element.querySelectorAll(T.LOOSE_LINK)].some(T.looksLinked)) return element.tagName === 'A' ? 'link' : 'clickable';
     return '';
   };
-  const nameFor = (element, role) => ((role === 'clickable' || role === 'draggable') && !element.hasAttribute('aria-label') ? ownText(element) || nameOf(element, role) : nameOf(element, role));
+  const nameFor = (element, role) => ((role === 'clickable' || role === 'draggable') && !element.hasAttribute('aria-label') ? (role === 'clickable' && T.dropdownOf(element)?.label) || ownText(element) || nameOf(element, role) : nameOf(element, role));
   let pool = null;
   const hiddenControls = () => {
     const now = world();
@@ -451,9 +451,9 @@
   const states = {
     checked: element => T.isOn(element), on: element => T.isOn(element) || chosen(element), selected: element => T.isOn(element) || chosen(element),
     unchecked: element => !T.isOn(element), off: element => !T.isOn(element) && !chosen(element),
-    disabled: element => element.matches(':disabled') || !!element.closest('[aria-disabled=true]'),
+    disabled: element => element.matches(':disabled') || !!element.closest('[aria-disabled=true]') || T.drawnOff(element),
     enabled: element => !states.disabled(element),
-    expanded: element => element.getAttribute('aria-expanded') === 'true', collapsed: element => element.getAttribute('aria-expanded') === 'false',
+    expanded: element => element.getAttribute('aria-expanded') === 'true' || !!T.foldOf(element)?.open, collapsed: element => element.getAttribute('aria-expanded') === 'false' || T.foldOf(element)?.open === false,
     empty: element => !String(element.value ?? element.innerText ?? '').trim(), filled: element => !states.empty(element),
   };
 
@@ -483,7 +483,7 @@
     }
     return [];
   };
-  const isField = item => FIELDS.includes(item.role) || (/^(clickable|button)$/.test(item.role) && (/[▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more/.test(item.element.textContent) || /^(listbox|true|menu|dialog)$/.test(item.element.getAttribute('aria-haspopup') || '') || /select|dropdown|combo/i.test(item.element.getAttribute('class') || '')));
+  const isField = item => FIELDS.includes(item.role) || (/^(clickable|button)$/.test(item.role) && (!!T.dropdownOf(item.element) || /[▾▼⌄⏷]|expand_more|arrow_drop_down|unfold_more/.test(item.element.textContent) || /^(listbox|true|menu|dialog)$/.test(item.element.getAttribute('aria-haspopup') || '') || /select|dropdown|combo/i.test(item.element.getAttribute('class') || '')));
   const labelOf = element => {
     for (let node = element, climbs = 0; node?.parentElement && climbs < 4 && !/^(FORM|MAIN|BODY|TR|LI)$/.test(node.tagName); node = node.parentElement, climbs++) {
       for (let other = node.previousElementSibling, steps = 0; other && steps < 3; other = other.previousElementSibling, steps++) {
@@ -745,13 +745,21 @@
         const labelled = list.filter(item => [plain(item.name), uncounted(item.name)].includes(plain(target.text)));
         list = labelled.length ? labelled : matchText(list, target.text, item => item.text);
         if (!list.length && target.reads) list = blocksAround(target.text, target.role);
+        if (!list.length && target.reads) {
+          const alike = controls().filter(item => item.role === 'clickable' && low(item.element.innerText).includes(low(target.text)));
+          list = alike.filter(item => !alike.some(other => other !== item && T.composedContains(item.element, other.element))).map(item => ({ ...item, guess: `nothing with "${clip(target.text, 40)}" is marked as a ${target.role}, so the control that holds it was read` }));
+        }
       }
     } else {
       if (LANDMARKS[target.role]) {
         const found = landmarks(target.role);
         const labelled = target.text == null ? [] : found.filter(element => low(titleOf(element)) === low(target.text));
         const named = target.text == null ? found : labelled.length ? labelled : found.filter(element => low(titleOf(element) + ' ' + element.innerText).includes(low(target.text)));
-        if (!named.length && target.reads && target.text == null && /^(menu|listbox)$/.test(target.role)) {
+        if (!named.length && target.reads && TABLES.includes(target.role)) {
+          const drawn = drawnTables().filter(({ element }) => target.text == null || low(element.innerText).includes(low(target.text)));
+          return drawn.length ? narrow(drawn.map(({ element, rows }) => ({ element, role: target.role, name: clip(clean(gatherText(element, 60)), 80), guess: `nothing here is marked as a ${target.role}, so ${rows} rows drawn in columns were read` })), target) : [];
+        }
+        if (!named.length && target.reads && target.text == null && /^(menu|listbox|dialog)$/.test(target.role)) {
           const shown = madeAppear();
           return shown ? [{ element: shown, role: target.role, name: clip(clean(gatherText(shown, 60)), 80), guess: `nothing here is marked as a ${target.role}, so what the last click made appear was read` }] : [];
         }
@@ -760,8 +768,9 @@
       }
       const scope = /^(f\d+)?e\d+$/.test(target.in) && scopeFor(target.in);
       const all = scope ? controls().filter(item => scope(item.element)) : controls();
-      if (target.reads && target.text && !target.role && !all.some(item => plain(item.name) === plain(target.text))) {
-        const titles = world().all.filter(element => element.matches(HEADINGS) && visible(element) && plain(element.innerText) === plain(target.text));
+      if (target.reads && target.text && !target.role && !all.some(item => plain(item.name) === plain(target.text) && (T.foldOf(item.element) || !PRESSED.includes(item.role) || TICKED.includes(item.role) && item.role !== 'button'))) {
+        const headings = world().all.filter(element => element.matches(HEADINGS) && visible(element) && plain(element.innerText) === plain(target.text));
+        const titles = headings.length || all.some(item => plain(item.name) === plain(target.text)) ? headings : world().all.filter(element => isTitle(element) && visible(element) && plain(element.innerText) === plain(target.text));
         if (titles.length) return narrow(titles.map(element => ({ element, role: 'heading', name: clip(clean(element.innerText), 80) })), target);
       }
       if (target.role && !CONTROL_ROLES.has(target.role) && !all.some(item => item.role === target.role)) {
@@ -799,6 +808,11 @@
         const strict = wanted && !target.exact ? matchText(list.filter(item => item.role === target.role), target.text, item => item.name) : [];
         const pressable = list;
         list = strict.length && tier < 4 ? strict : matchText(list, target.text, item => item.name, target.exact);
+        if (!target.exact && !LISTED.test(target.role) && (!list.length || tier > 1)) {
+          const holding = pressable.filter(item => /^(clickable|button)$/.test(item.role) && plain(T.dropdownOf(item.element)?.value || '') === plain(target.text));
+          const loosely = holding.length || list.length ? holding : pressable.filter(item => /^(clickable|button)$/.test(item.role) && plain(T.dropdownOf(item.element)?.value || '').startsWith(plain(target.text)));
+          if (loosely.length) [list, tier] = [loosely, 1];
+        }
         if (!target.exact && !target.field) {
           const [named, held] = [list, tier];
           list = withTips(list, pressable, target.text);
@@ -969,6 +983,26 @@
     const next = [...heading.getRootNode().querySelectorAll(HEADINGS)].find(other => follows(heading, other) && rankOf(other) <= rank && visible(other));
     return element => follows(heading, element) && (!next || !follows(next, element)) && !heading.contains(element);
   };
+  const isTitle = element => element.matches('legend,caption,dt') || (/(^|[-_\s])(title|heading|header|caption)($|[-_\s])/i.test(element.getAttribute('class') || '') && !element.querySelector(CONTROL_SELECTOR) && !element.querySelector('div,p,ul,table'));
+  const drawnTables = () => {
+    const { modal, all } = world();
+    const found = [];
+    for (const holder of all) {
+      if (holder.childElementCount < 3 || holder.childElementCount > 400 || (modal && !T.composedContains(modal, holder)) || holder.closest('nav,header,footer,svg') || !visible(holder)) continue;
+      const rows = [...holder.children].filter(row => row.childElementCount > 2 && row.childElementCount < 16 && visible(row));
+      if (rows.length < 3 || rows.length < holder.childElementCount * 0.7) continue;
+      const lefts = rows.slice(0, 8).map(row => [...row.children].map(cell => Math.round(cell.getBoundingClientRect().left)));
+      const lined = lefts.every(cells => cells.length === lefts[0].length && cells.every((left, at) => Math.abs(left - lefts[0][at]) < 3 && (!at || left > cells[at - 1])));
+      const worded = rows.slice(0, 8).every(row => [...row.children].filter(cell => clean(cell.innerText)).length > 1);
+      if (lined && worded) found.push({ element: holder, rows: rows.length });
+    }
+    return found;
+  };
+  const headingsShown = () => {
+    const { modal, all } = world();
+    const titles = all.filter(element => element.matches(HEADINGS) && (!modal || T.composedContains(modal, element)) && visible(element)).map(element => clip(clean(element.innerText), 40)).filter(Boolean);
+    return { names: [...new Set(titles)].slice(0, 12), more: Math.max(0, new Set(titles).size - 12), tables: landmarks('table').length };
+  };
   const EVERYWHERE = /^(the )?((whole|entire|full) )?(page|screen|window|document|everywhere|anywhere)$/i;
   const isEverywhere = where => {
     const text = typeof where === 'string' ? where : where && !where.role && where.css == null ? where.text : '';
@@ -1034,7 +1068,7 @@
     const name = clip(undouble(item.name), 80);
     const hint = item.name ? '' : T.hintOf(item.element);
     const tip = item.name && name.length <= 4 && T.tipOf(item.element, name);
-    return `[${freshId(item)}] ${item.role} ${item.name ? `"${name}"` : hint ? `(no name, maybe "${clip(hint, 50)}")` : '(no name)'}${tip ? ` (${tip})` : ''}${state}${around && low(around) !== low(name) ? ' in: ' + around : ''}`;
+    return `[${freshId(item)}] ${/^(clickable|button)$/.test(item.role) && T.dropdownOf(item.element) ? 'dropdown' : item.role} ${item.name ? `"${name}"` : hint ? `(no name, maybe "${clip(hint, 50)}")` : '(no name)'}${tip ? ` (${tip})` : ''}${state}${around && low(around) !== low(name) ? ' in: ' + around : ''}`;
   };
   const describeAll = items => {
     const lines = items.map(item => describe(item));
@@ -1716,21 +1750,82 @@
   };
   const isToggle = element => element.matches('input[type=checkbox],input[type=radio]') || /^(switch|checkbox|radio|menuitemcheckbox|menuitemradio)$/.test(element.getAttribute('role') || '');
   const isDrawnToggle = element => {
-    if (!T.toggleKind(element) || element.matches('[aria-haspopup],[aria-expanded]') || !(styleOf(element).cursor === 'pointer' || T.hasClickListener(element))) return false;
+    if (!T.toggleKind(element) || element.matches('[aria-haspopup],[aria-expanded]') || !(styleOf(element).cursor === 'pointer' || T.hasClickListener(element) || T.drawnOff(element))) return false;
     for (let node = element.parentElement, climbs = 0; node && climbs < 4 && !clean(node.textContent); node = node.parentElement, climbs++) if (node.querySelector('input[type=checkbox],input[type=radio],[role=switch],[role=checkbox],[role=radio]')) return false;
     return true;
   };
-  const laidOut = (root, links, keep) => {
+  const inProse = link => {
+    for (let node = link, climbs = 0; node?.parentElement && climbs < 3; node = node.parentElement, climbs++) {
+      const beside = [...node.parentElement.childNodes].filter(other => other !== node).some(other => other.nodeType === 3 && (other.nodeValue.match(/\p{L}{2,}/gu) || []).length > 1);
+      if (beside) return true;
+      if (!/^inline$/.test(styleOf(node.parentElement).display)) return false;
+    }
+    return false;
+  };
+  const TOGGLES = /^(switch|checkbox|radio)$/;
+  const UNTOLD = /^(right-click area|map|drawing|canvas|code editor|resize handle|drag handle)$/;
+  const idsFor = (root, max) => {
+    const words = element => clean(element.innerText);
+    const items = new Map();
+    const known = new Map();
+    const roleAt = element => {
+      if (!known.has(element)) known.set(element, items.get(element) || ((role => (role && (shown(element) || hoverOnly(element)) ? role : ''))(kindOf(element))));
+      return known.get(element);
+    };
+    const parts = element => everything(shadowOf(element) || element);
+    const holdsSame = element => {
+      const label = element.closest('label');
+      const said = words(element);
+      if (!said && T.toggleKind(element)) return false;
+      if (!said && label && [...label.querySelectorAll('input[type=checkbox],input[type=radio],[role=switch],[role=checkbox]')].some(other => other !== element)) return true;
+      if (!said) for (let node = T.composedParent(element), climbs = 0; node && node !== root && climbs < 4 && !words(node); node = T.composedParent(node), climbs++) if (TOGGLES.test(roleAt(node))) return true;
+      const inner = parts(element).filter(roleAt);
+      return said ? inner.length === 1 && words(inner[0]) === said : inner.some(other => TOGGLES.test(roleAt(other)));
+    };
+    const drawnInside = element => {
+      if (!T.toggleKind(element) || isToggle(element)) return false;
+      for (let node = T.composedParent(element), climbs = 0; node && node !== root && climbs < 4; node = T.composedParent(node), climbs++) if (T.toggleKind(node) && roleAt(node)) return true;
+      return false;
+    };
+    const done = new Set();
+    let room = max;
+    return {
+      spend: length => (room -= length),
+      mark: element => {
+        if (room < 0 || element === root || done.has(element)) return '';
+        const role = roleAt(element);
+        if (!role || UNTOLD.test(role) || drawnInside(element) || (role === 'link' && inProse(element)) || (element.tagName === 'TEXTAREA' && isSpare(element)) || (hoverOnly(element) && !shown(element))) return '';
+        const spots = role === 'clickable' && !items.has(element) && T.hasClickListener(element) ? T.itemsOf(element) : [];
+        for (const spot of spots) if (!kindOf(spot) && !spot.querySelector(CONTROL_SELECTOR) && shown(spot)) items.set(spot, role);
+        if (spots.length || (role === 'clickable' && holdsSame(element))) return '';
+        done.add(element);
+        const name = nameFor(element, role);
+        const bare = !words(element) && !element.matches('input,textarea,select') && !isToggle(element) && !T.toggleKind(element) && !element.querySelector('img[alt]:not([alt=""])');
+        return ` ⟬${T.idFor(element, role, clip(name || '', 200))}⟭ ${bare ? clip(name || T.hintOf(element) || role, 60) : ''} `;
+      },
+    };
+  };
+  const laidOut = (root, links, keep, max) => {
     const lines = [''];
+    const ids = max ? idsFor(root, max) : null;
+    const tag = element => {
+      const id = ids?.mark(element);
+      if (id) lines[lines.length - 1] += id;
+    };
     const marked = new Set();
     const mark = node => {
       const inner = node.tagName === 'LABEL' ? node.control : node.matches('input') ? node : node.querySelector('input[type=checkbox],input[type=radio]') || node;
       const twin = !!inner && [inner.previousElementSibling, inner.nextElementSibling].some(other => marked.has(other) && inner.getAttribute('aria-hidden') === 'true');
       if (!inner || twin || marked.has(inner) || [...marked].some(other => other !== node && T.composedContains(other, node)) || (node.closest('label')?.control && marked.has(node.closest('label').control))) return;
       marked.add(inner).add(node);
+      tag(inner);
+      tag(node);
       add(T.isOn(node.tagName === 'LABEL' ? inner : node) ? ' [x] ' : ' [ ] ');
     };
-    const add = text => (lines[lines.length - 1] += text);
+    const add = text => {
+      lines[lines.length - 1] += text.replace(/[⟬⟭]/g, ' ');
+      ids?.spend(text.length);
+    };
     const fresh = () => lines[lines.length - 1].trim() && lines.push('');
     const visit = node => {
       if (keep && !keep(node)) return;
@@ -1742,6 +1837,7 @@
       }
       if (node.nodeType !== 1 || SKIP_TAGS.has(node.tagName) || (!node.checkVisibility({ visibilityProperty: true }) && styleOf(node).display !== 'contents')) return;
       if (node.tagName === 'BR') return void (node.closest('td,th,[role=cell],[role=gridcell]') ? add(' ') : fresh());
+      if (/^(SELECT|INPUT|TEXTAREA)$/.test(node.tagName) && !/^(checkbox|radio)$/.test(node.type)) tag(node);
       if (node.tagName === 'SELECT') return void add(` ${clean([...node.selectedOptions].map(option => option.text).join(', '))} `);
       if (node.tagName === 'IMG') return void (node.alt && add(` (${clip(clean(node.alt), 60)}) `));
       if (/^(INPUT|TEXTAREA)$/.test(node.tagName)) {
@@ -1752,7 +1848,6 @@
       const role = node.getAttribute('role');
       if (isToggle(node) || isDrawnToggle(node) || (node.tagName === 'LABEL' && /^(checkbox|radio)$/.test(node.control?.type) && !node.control.checkVisibility({ visibilityProperty: true }))) mark(node);
       if (node.hasAttribute('aria-label') && (role === 'img' || CELLS.has(role) || /^T[DH]$/.test(node.tagName)) && !clean(node.textContent) && !node.querySelector('img[alt],input,select,textarea,[aria-label]')) add(` (${clip(clean(node.getAttribute('aria-label')), 60)}) `);
-      if (node.getAttribute('aria-pressed') === 'true') add(' (pressed) ');
       const display = styleOf(node).display;
       const cell = CELLS.has(role) || display === 'table-cell';
       const inRow = cell || !!node.closest('tr,[role=row]');
@@ -1761,6 +1856,8 @@
       if (block || row) fresh();
       else if (cell && (lines[lines.length - 1].trim() || hasCellBefore(node))) add(' | ');
       else if (!/^inline$/.test(display)) add(' ');
+      if (!isToggle(node) && node.tagName !== 'LABEL' && !(cell || row)) tag(node);
+      if (node.getAttribute('aria-pressed') === 'true') add(' (pressed) ');
       const inner = node.tagName === 'IFRAME' ? sameOriginDocument(node)?.body : null;
       for (const child of inner ? inner.childNodes : T.childrenOf(node)) visit(child);
       if (links && node.tagName === 'A' && node.href) add(` <${shortAddress(node)}> `);
@@ -1768,12 +1865,26 @@
       else if (!/^inline$/.test(display)) add(' ');
     };
     visit(root);
-    return lines.map(clean).filter(Boolean).join('\n');
+    return lines.map(clean).filter(Boolean).join('\n').replace(/⟬(\S+?)⟭/g, '[$1]');
   };
   const sectionUnder = heading => {
-    const inside = underHeading(heading);
-    let root = heading.parentElement;
-    while (root && root !== document.body && clean(root.innerText).length < clean(heading.innerText).length + 20) root = root.parentElement;
+    const ranked = heading.matches(HEADINGS);
+    const rivals = [...heading.getRootNode().querySelectorAll(ranked ? HEADINGS : heading.tagName)].filter(other => other !== heading && (ranked ? rankOf(other) <= rankOf(heading) : other.matches(HEADINGS) || other.getAttribute('class') === heading.getAttribute('class')) && visible(other));
+    const next = rivals.find(other => follows(heading, other));
+    const inside = ranked ? underHeading(heading) : element => follows(heading, element) && (!next || !follows(next, element)) && element !== next;
+    const under = heading.getBoundingClientRect().bottom - 4;
+    let root = null;
+    let beside = null;
+    for (let node = heading, climbs = 0; climbs < 9 && node.parentElement && node !== document.body; node = node.parentElement, climbs++) {
+      const parent = node.parentElement;
+      const after = [...parent.children].filter(other => follows(node, other) && inside(other) && other !== next && visible(other) && (clean(other.innerText) || other.querySelector(CONTROL_SELECTOR)));
+      const below = after.filter(other => other.getBoundingClientRect().top >= under);
+      if (below.length) root = parent;
+      else if (after.length) beside ||= parent;
+      if (rivals.some(other => parent.contains(other) && !node.contains(other)) || /^(BODY|MAIN)$/.test(parent.tagName) || parent.matches('dialog,[role=dialog]')) break;
+      if (below.length && (below.reduce((sum, other) => sum + clean(other.innerText).length, 0) > 40 || below.some(other => other.matches('table,ul,ol,form') || other.querySelector('table,li,input,[role=row]')))) break;
+    }
+    root ||= beside || heading.parentElement;
     if (!root) return null;
     return { root, keep: node => node === heading || heading.contains(node) || node.contains(heading) || inside(node) };
   };
@@ -1791,16 +1902,19 @@
     }).sort((one, other) => one.top - other.top || one.left - other.left);
     return lines.length ? `Shapes, by their middle (usable as at):\n${lines.slice(0, 80).map(line => line.text).join('\n')}${lines.length > 80 ? `\n(${lines.length - 80} more)` : ''}` : '';
   };
-  const valueOf = (id, { links = false, max = 6000 } = {}) => {
+  const valueOf = (id, { links = false, max = 6000, ids = false } = {}) => {
     const element = alive(id);
     const shapes = element.matches('input,textarea,select') ? '' : shapesOf(element);
     const drawnOnly = shapes && !controls().some(item => item.element !== element && T.composedContains(element, item.element) && !item.element.closest('svg')) && !everything(element).some(each => !each.closest('svg') && [...each.childNodes].some(node => node.nodeType === 3 && node.data.trim()) && visible(each));
     if (drawnOnly) return clip(shapes, max);
-    const section = element.matches(HEADINGS) ? sectionUnder(element) : null;
+    const fold = !element.matches(HEADINGS) && T.foldOf(element);
+    if (fold && fold.panel && !fold.open) return `${clean(element.innerText)} (collapsed: click it to open it)`;
+    const section = fold?.panel ? { root: fold.panel, keep: () => true, title: clean(element.innerText) } : element.matches(HEADINGS) || T.record(id)?.role === 'heading' ? sectionUnder(element) : null;
     if (section || shapes || isBig(element)) {
       const name = clean(element.innerText);
-      let body = section ? laidOut(section.root, links, section.keep) : laidOut(element, links);
-      for (let depth = 0; section && [name, ''].includes(clean(body)) && section.root !== document.body && section.root.parentElement && depth < 8; depth++) body = laidOut((section.root = section.root.parentElement), links, section.keep);
+      let body = section ? laidOut(section.root, links, section.keep, ids && max) : laidOut(element, links, undefined, ids && max);
+      if (section?.title) body = `${section.title}\n${body}`;
+      for (let depth = 0; section && !section.title && [name, ''].includes(clean(body)) && section.root !== document.body && section.root.parentElement && depth < 8; depth++) body = laidOut((section.root = section.root.parentElement), links, section.keep, ids && max);
       const laid = body.replace(/(?:[ \t]*\|){3,}[ \t]*$/gm, ' |').replace(/(?:^[ \t|]*\|[ \t|]*(?:\n|$)){3,}/gm, block => `(${block.trim().split('\n').length} empty rows)\n`);
       const text = [laid.trimEnd(), shapes].filter(Boolean).join('\n');
       return text.length > max ? `${text.slice(0, max)}\n(cut: ${max} of ${text.length} characters; read a smaller part, or set max)` : text;
@@ -2990,7 +3104,7 @@
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost,
-    intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
+    headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),
     find: query => {
       const words = low(query).split(' ').filter(Boolean);
