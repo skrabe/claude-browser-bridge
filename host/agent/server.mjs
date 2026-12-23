@@ -111,6 +111,7 @@ const open = async (wanted, developer) => {
   const url = address(wanted);
   const written = /^data:/i.test(url);
   here().tab = await adopt(await newTab(written ? url : undefined));
+  page().notes.own = true;
   await dev.begin(page(), url, developer);
   if (!written) await page().go(url);
 };
@@ -2597,6 +2598,24 @@ const tabLines = (list, most = 25) => {
     return `${tab.id} ${oneLine(tab.title)} · ${tab.url}${facts ? ` (${facts})` : ''}`;
   }).join('\n') + (list.length > most ? `\n(${list.length - most} more; say more words)` : '');
 };
+const siteOf = url => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+};
+const sameSite = async url => {
+  const site = siteOf(url);
+  const mine = task();
+  const left = [];
+  if (site) for (const [key, other] of pages) {
+    const their = tasks.get(key);
+    if (key === here().tab || !other.notes.own || busy.has(key) || (away.has(key) && !away.get(key).ask) || (their !== mine && their?.goal && mine.goal) || other.broken()) continue;
+    if (siteOf(await other.url().catch(() => '')) === site) left.push([key, away.get(key)?.ask]);
+  }
+  return left.length ? `You also have ${left.map(([key, ask]) => key + (ask ? ` (where you asked the user: "${oneLine(ask).slice(0, 80)}")` : '')).join(', ')} open on this site. If this tab takes over from ${left.length > 1 ? 'one of them' : 'it'}, close the old one: {do:"close", tab:"${left.at(-1)[0]}"}` : '';
+};
 const inUse = (except, minutes = 10) => [...new Set([...pages.keys()].map(key => tasks.get(key)))].filter(each => each && each !== except && Date.now() - each.used < minutes * 60_000);
 const named = list => list.map(each => `${[...pages.keys()].filter(key => tasks.get(key) === each).join('/')}${each.goal ? ` ("${each.goal.slice(0, 50)}")` : ''}`).join(', ');
 
@@ -2642,7 +2661,7 @@ const handlers = {
     await paperwork(context);
     if (process.platform === 'darwin' && !toldSystem) context.log.push('this browser runs on a Mac: shortcuts there use Meta, not Control');
     toldSystem = true;
-    const content = await show(await picture({ full: true }), [pages.size > 1 ? `Opened as ${here().tab}` + (others.length ? `. Other jobs have tabs open too, ${named(others)}: add tab:"${here().tab}" to every act, look and find for this one` : '') : '', ...context.log].filter(Boolean).join('; '));
+    const content = await show(await picture({ full: true }), [url ? await sameSite(at) : '', pages.size > 1 ? `Opened as ${here().tab}` + (others.length ? `. Other jobs have tabs open too, ${named(others)}: add tab:"${here().tab}" to every act, look and find for this one` : '') : '', ...context.log].filter(Boolean).join('; '));
     return withMap(content, await survey(url, true));
   },
   async act(args) {
@@ -2794,6 +2813,12 @@ const tabs = {
   async leave(key = here().tab, method) {
     const tabId = tabs.idOf(key);
     const others = [...pages.keys()].filter(each => each !== key && tasks.get(each) === tasks.get(key));
+    const plan = away.get(key);
+    if (plan && plan !== here().job) {
+      plan.stop = `its tab was ${method === 'release' ? 'given back' : 'closed'}`;
+      await Promise.race([plan.done, wait(5000)]);
+      away.delete(key);
+    }
     await link.call(method, { tabId });
     forgetTab(key);
     if (key === here().tab) here().tab = others.at(-1) || null;
