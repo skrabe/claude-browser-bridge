@@ -120,7 +120,7 @@ said = await act({ do: 'read', on: 'main' });
 check('slotted text is read', said.includes('Departs 08:05') && said.includes('Arrives 10:48'), said);
 await open('/section');
 said = await act({ do: 'read', as: 'part', on: { text: 'Filters', role: 'heading' } }, { do: 'click', on: { text: 'Save', role: 'button' }, maybe: true });
-check('a heading reads as its section', said.includes('Year [2015]') && !said.includes('- part: one'), said);
+check('a heading reads as its section', /Year (\[e\d+\] )?\[2015\]/.test(said) && !said.includes('- part: one'), said);
 check('an optional loose match is skipped', said.includes('Plan finished'), said);
 said = await open('/erforderlich');
 check('open declines with "Nur Erforderliches"', said.includes('12 Termine') && !said.includes('Einverstanden'), said);

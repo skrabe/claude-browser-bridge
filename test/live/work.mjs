@@ -261,7 +261,7 @@ reply = await act({ do: 'wait', see: { see: { text: 'Book room', gone: true } },
 check('a condition wrapped twice is still understood', /did not happen/.test(reply.s), reply);
 await agent.call('open', { url: base + '/eleven' });
 reply = await act({ do: 'type', on: { text: 'Temperature', role: 'spinbutton' }, text: '37.2' }, { do: 'read', on: 'main', as: 'vitals' });
-check('a field is found by the words beside it', /Temperature\s+\[37\.2\]/.test(reply.s), reply);
+check('a field is found by the words beside it', /Temperature (\[e\d+\] )?\[37\.2\]/.test(reply.s), reply);
 reply = await act({ do: 'expect', see: { text: 'Prepare the offer', in: { role: 'drawing' } } });
 check('words inside a drawing are seen there', /Plan finished/.test(reply.s), reply);
 reply = await act({ do: 'click', on: { role: 'code editor' } }, { do: 'press', key: 'Control+a' }, { do: 'type', text: 'new words' }, { do: 'read', on: { role: 'code editor' }, as: 'code' });

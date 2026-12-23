@@ -1785,10 +1785,14 @@
     const row = rowHolder(element, name);
     return row ? [row.previousElementSibling, row.nextElementSibling].map(each => (each ? rowLabel(each) : '')).join('\n') : '';
   };
+  const leadOf = (element, name) => {
+    const row = rowHolder(element, name);
+    return row ? headOf(row).text : '';
+  };
   const isEdited = (known, row, element, name) => {
     const words = text => new Set(text.toLowerCase().split(/\s+/));
     const [before, now] = [words(known.row), words(row)];
-    return !!known.flanks?.trim() && known.row.split(/\s+/)[0] === row.split(/\s+/)[0] && flanksOf(element, name) === known.flanks && [...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size);
+    return !!known.flanks?.trim() && known.row.split(/\s+/)[0] === row.split(/\s+/)[0] && flanksOf(element, name) === known.flanks && ([...now].filter(word => before.has(word)).length * 2 > Math.max(before.size, now.size) || (!!known.lead && leadOf(element, name) === known.lead));
   };
   const isItself = (known, name, href) => (known.name === name || grown(known.name, name) || grown(name, known.name)) && known.href === href && ((href.length > 1 && !/^(#|javascript:)/.test(href)) || (/\d/.test(name) && name.length >= 6));
   const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'select', 'date', 'spinbutton', 'slider', 'color', 'file']);
@@ -1882,7 +1886,7 @@
       const row = entry.role === 'draggable' ? '' : rowContext(element, name);
       entry.row = row;
       entry.section = row || entry.plain ? '' : sectionOf(element, name);
-      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, place: /\d[)\]]?$/.test(name) ? spotOf(element)?.steps : null, inside: isInside(element) };
+      const facts = { role: entry.role, name, href, row, flanks: row ? flanksOf(element, name) : '', lead: row ? leadOf(element, name) : '', section: entry.section, around: aroundOf(element, name), attribute: stableAttribute(element), order, seen: store.reads, element: new WeakRef(element), target: entry.target && new WeakRef(entry.target), container: entry.container, spot: entry.plain || !name ? spotOf(element) : null, place: /\d[)\]]?$/.test(name) ? spotOf(element)?.steps : null, inside: isInside(element) };
       const known = store.byElement.get(element);
       if (known) {
         const onlyOne = FIELD_ROLES.has(entry.role) && !partial && !!name && known.name === name && same.get(entry.role + name) === 1;

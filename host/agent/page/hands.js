@@ -3057,6 +3057,11 @@
     }
     return [0.2, 0.5, 0.8].some(part => /^(IMG|CANVAS|IFRAME|FRAME|VIDEO|svg)$/.test(document.elementFromPoint(innerWidth * part, innerHeight * part)?.tagName || ''));
   };
+  const hasFocus = (id, around) => {
+    const element = alive(id);
+    const held = deepActive();
+    return !!held && held !== document.body && (T.composedContains(element, held) || (!!around && T.composedContains(held, element)));
+  };
   const isPicked = id => {
     const element = alive(id);
     if (roleOf(element) === 'gridcell' && element.contains(deepActive())) return true;
@@ -3431,7 +3436,7 @@
     choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, faceOf, prime, noteFilled, emptied, dialogTrouble, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
-    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
+    calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, hasFocus, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
     chooseNative, nativePlan, pickerOpen, pickerAt, optionSpot, focus, valueOf, tick, markOptions, option, optionNames, tickNames, placeTaken, typable, isEntry, showsChoice, nag, sheet, spot, scrollGap, scrollTo, scrollBox, sharedScroller, timesShown, scrollAreas: () => reader.listed(record => record.role === 'scroll' && record.name === 'scroll area').map(record => record.id).filter(id => { try { return visible(alive(id)); } catch { return false; } }), quietAfter, pageText, match, setField, hiddenMatch, hiddenHost, scrollEdge, mayPrint, choiceIn, choiceLost, twinHolds,
     headingsShown, intake, hasFrames, unready, frameBusy, weight, heardSoFar, openSpots, hovered, fetches, locked, shield, moving, busyWith, holdsFrames, frameText, frameWords, gridCell, cellSpot, fitPath, looseCaret, catches, inGrid, shownCount, bareCell, heir, isWriting, crossMenu, fileOf, pasteStuck, chosen: chosenPart, tookCursor, isChannel, resized, offSpot, mayFill, wheelable,
     ids: target => candidates(target).map(idOf),

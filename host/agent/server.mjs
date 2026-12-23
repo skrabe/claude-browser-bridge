@@ -1254,7 +1254,7 @@ const rescue = async (error, step, context) => {
 const contentOf = async (id, options) => {
   const read = () => page().handsOn(id, 'valueOf', id, options);
   let value = await read();
-  const blank = title => ['', title].includes(String(value).replace(/\s+/g, ' ').trim());
+  const blank = title => ['', title].includes(String(value).replace(/\[e\d+\][^\n]*/g, '').replace(/\s+/g, ' ').trim());
   const { title } = (await page().handsOn(id, 'mayFill', id)) || {};
   if (title == null || !blank(title)) return value;
   await holdStill(id);
@@ -2036,6 +2036,7 @@ const act = async (kind, id, step, context, bad, met) => {
     if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? `: the page itself cancelled the click${after.changed ? ', yet something else on the page changed' : ''}` : (await page().handsOn(id, 'wasRedrawn').catch(() => false)) ? `: the page redrew it on the click and left it ${state.on ? 'on' : 'off'}, so another click is likely to do the same. Look for another way to set it` : ''}`), { delivered: true });
   } else if (!text && !context.touched.has(id) && !after.changed && !after.sent.length && !after.downloads.length) {
     if (FULL.test(known.get(id)?.name || targetOf(step.on)?.text || '')) return void context.log.push('fullscreen did not start: the browser allows it only for the tab in front. The page works the same without it');
+    if (/^(type|press)$/.test(context.next?.do) && !context.next.on && (await page().handsOn(id, 'hasFocus', id, context.next.do === 'type').catch(() => false))) return;
     context.log.push('a click had no visible effect');
     if (context.left && !context.onlyReads && !(await dev.heard(page(), context.marks.at(-1))) && !(await page().handsOn(id, 'isPicked', id).catch(() => false))) {
       const beside = await page().handsOn(id, 'neighbours', id).catch(() => null);
