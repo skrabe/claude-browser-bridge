@@ -1153,7 +1153,7 @@
       return item ? { n: 1, guess: item.guess, id: target.id || freshId(item), rank, wide: isWide(item, target), loose: item.role === 'text' } : { n: 0, still: stillFor() };
     }
     const only = found.length === 1 ? found[0] : null;
-    return { rank, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
+    return { rank, guess: found[0]?.guess, wide: !!only && isWide(only, target), n: found.length, id: only ? target.id || freshId(only) : null, loose: found.length > 0 && found.every(item => item.role === 'text'), list: found.length > 1 ? describeAll(found.slice(0, 8)) : only ? [describe(only)] : [], disabled: !!only && states.disabled(only.element), called: only && rank > 2 ? clip(only.name, 60) : '', layer: layer(), still: stillFor() };
   };
   const similar = target => {
     const words = low(target.text || target.near || '').split(' ').filter(word => word.length > 2 || /\d/.test(word));
@@ -1917,6 +1917,22 @@
     } catch {}
     return !!element?.matches('input:not([readonly]),textarea:not([readonly])') || !!document.activeElement?.matches('input:not([readonly]),textarea:not([readonly]),[contenteditable=true]');
   };
+  const choiceMarked = (optionId, wanted, fresh) => {
+    let element;
+    try {
+      element = reader.resolve(optionId);
+    } catch {
+      return false;
+    }
+    if (!fresh && !low(element.textContent).includes(low(wanted)) && !alternatives(wanted).some(each => low(element.textContent).includes(low(each)))) return false;
+    const item = element.closest('[role=option],[role=menuitemradio],[role=menuitemcheckbox],li') || element;
+    const peers = [...(item.parentElement?.children || [])].filter(other => other !== item);
+    const CHECK = '[class*=check i]:not(input),[data-icon*=check i],[class*=tick i]';
+    const signed = each => /^\s*[✓✔☑]|[✓✔☑]\s*$/.test(each.textContent) || [...each.querySelectorAll(CHECK)].some(sign => sign.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !/uncheck/i.test(sign.getAttribute('class') || ''));
+    const named = each => [each.getAttribute('aria-selected'), each.getAttribute('aria-checked')].includes('true') || !!each.querySelector('input:checked') || /(^|[\s_-])(is-?)?(selected|checked|chosen)(?=$|\s)/i.test(each.getAttribute('class') || '');
+    return [signed, named].some(test => test(item) && !(peers.length && peers.every(test)));
+  };
+  const optionsShown = id => optionItems(id).length > 0;
   const showsChoice = (id, wanted) => {
     const several = alternatives(wanted).map(each => showsChoice(id, each));
     if (several.length) return several.includes(true) || (several.includes(null) ? null : false);
@@ -2331,7 +2347,7 @@
   };
   const choiceLost = (id, opener, shown) => {
     const from = stillThere(opener);
-    return !!from && !stillThere(id) && low(wordsOn(from)) === low(shown);
+    return !!from && !stillThere(id) && low(wordsOn(from)) === low(shown) && !choiceMarked(id, T.record(id)?.name || '');
   };
   const mayPrint = id => {
     const element = alive(id);
@@ -2697,6 +2713,7 @@
     if (got.length < 3 || got.length > 6 || !got.some(number => number > 1900 && number < 2200)) return false;
     return !wanted.every(number => got.includes(number));
   };
+  const itemsNow = target => candidates(target).map(item => ({ id: idOf(item), role: item.role, name: clip(clean(item.name || ''), 200), row: T.rowContext(item.element, item.name) || undefined, section: T.sectionOf(item.element, item.name) || undefined, text: clip(clean(item.element.innerText || item.name || ''), 300) }));
   const deepActive = () => {
     let element = document.activeElement;
     for (;;) {
@@ -2839,6 +2856,48 @@
     if (!now || now === element || visible(element) || !now.matches('input,textarea') || now.parentElement !== element.parentElement) return '';
     return idOf({ element: now, role: roleOf(now), name: nameOf(now, roleOf(now)) });
   };
+  const successor = (id, text) => {
+    const record = T.record(id);
+    let own = null;
+    try {
+      own = alive(id);
+    } catch {}
+    const active = deepActive();
+    const kin = controls().filter(item => item.element !== own && item.element.matches('input,textarea') && T.TEXT_INPUT_ROLES.has(item.role) && item.role === record?.role && clean(item.name) === clean(record.name));
+    const item = kin.find(each => each.element === active) || (!own && kin.length === 1 && record.name ? kin[0] : null);
+    if (!item) return null;
+    const squash = value => String(value).replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+    const [value, wanted] = [squash(item.element.value), squash(text)];
+    const state = !item.element.value ? 'empty' : value.includes(wanted) && (wanted || item.element.value.includes(text)) ? 'whole' : wanted.startsWith(value) ? 'part' : 'other';
+    return { id: idOf(item), state, value: T.isMasked(item.element) ? '(hidden)' : clip(clean(item.element.value), 80) };
+  };
+  const rawOf = id => {
+    const field = fieldIn(alive(id));
+    return field?.matches('input,textarea') && !T.isMasked(field) ? field.value : null;
+  };
+  const SELECTED = '[aria-selected=true],[aria-current]:not([aria-current=false]),.active,.selected,.current,.on,.is-active,.is-selected,.is-current';
+  const holdings = ids => {
+    const own = [];
+    const values = Object.fromEntries(ids.map(id => {
+      try {
+        const element = alive(id);
+        const field = fieldIn(element);
+        if (!field?.matches('input,textarea') || !visible(field) || isSecret(field)) return [id, null];
+        own.push(field);
+        return [id, { value: field.value, name: clip(clean(T.record(id)?.name || nameOf(field, roleOf(field))), 60) }];
+      } catch {
+        return [id, null];
+      }
+    }));
+    const words = selector => world().all.filter(element => element.matches(selector) && visible(element)).slice(0, 60).map(element => clip(clean(element.innerText), 60)).join('|');
+    const fields = world().all.filter(element => element.matches('input:not([type=hidden]),select,textarea') && !own.includes(element) && visible(element)).slice(0, 200);
+    return { values, place: location.href, scene: [words(HEADINGS), words(SELECTED)].join('\n'), others: fields.map(field => `${nameOf(field, roleOf(field))}=${field.type === 'password' ? '' : /^(checkbox|radio)$/.test(field.type) ? field.checked : field.value}`) };
+  };
+  const opensRecord = id => {
+    const element = alive(id);
+    const name = clean(T.record(id)?.name || '');
+    return /^(link|tab|option|row|listitem|treeitem|menuitem|gridcell|cell)$/.test(roleOf(element)) || !!T.rowContext(element, name) || (kindOf(element) === 'clickable' && [...(element.parentElement?.children || [])].some(other => other !== element && other.tagName === element.tagName && kindOf(other) === 'clickable'));
+  };
   const crossMenu = (id, [fromX, fromY], [toX, toY]) => {
     const element = alive(id);
     const start = T.hitAt(fromX, fromY)?.closest('[role^=menuitem],[aria-haspopup]');
@@ -2926,7 +2985,7 @@
   };
 
   globalThis.pageHands = {
-    opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, wasCancelled, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 

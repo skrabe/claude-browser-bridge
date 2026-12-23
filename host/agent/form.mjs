@@ -31,7 +31,7 @@ export const createForm = ({ page, task, Surprise, receipts, selectFrom, setInto
         if (!now || now.on === on) return;
         await wait(60);
       } while (Date.now() < patience);
-      if (!now.once || attempt) throw new Surprise(`${what}: the click arrived but the page did not take the choice`);
+      if (!now.once || attempt) throw new Surprise(`${what}: the click arrived but ${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? 'the page itself cancelled it' : 'the page did not take the choice'}`);
     }
   };
   const fillField = async (field, wanted, context) => {

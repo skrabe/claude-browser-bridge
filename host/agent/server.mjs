@@ -1485,7 +1485,7 @@ const typeAt = async (id, step, context, { met, bad }) => {
     const held = String(step.text).includes('\t') && (await page().hands('holder'));
     if (held && (await pasteBlock(held, String(step.text), context))) return;
   }
-  await typeInto(id, step, context);
+  id = (await typeInto(id, step, context)) || id;
   const kept = !step.enter && String(step.text).trim() && (await page().handsOn(id, 'typedOk', id, '').catch(() => null));
   page().notes.typed = kept?.value ? { id, text: String(step.text) } : null;
   if (kept?.value && kept.value !== '(hidden)' && /\d{4}/.test(step.text)) page().notes.days.set(id, String(step.text));
