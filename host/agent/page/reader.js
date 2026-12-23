@@ -531,7 +531,7 @@
   const tickInside = element => {
     if (element.tagName !== 'LABEL' && !/(checkbox|check|radio|toggle|switch)[-_]?(row|item|label|option|wrapper|field|group)?(\s|$)/i.test(element.getAttribute('class') || '')) return null;
     if (element.control || element.querySelector(CONTROL_SELECTOR) || element.childElementCount > 6) return null;
-    const drawn = [...element.querySelectorAll('[class]')].slice(0, 12).filter(toggleKind);
+    const drawn = [...element.querySelectorAll('[class]')].slice(0, 12).filter(each => toggleKind(each) && !/\p{L}/u.test(each.textContent));
     return drawn.length === 1 && gatherText(element, 200).length < 160 ? drawn[0] : null;
   };
   const CLASS_OFF = /(^|[\s_-])disabled(\s|$)/i;
