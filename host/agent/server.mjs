@@ -708,6 +708,7 @@ const bound = (value, id, place) => {
   return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, value.do === 'each' && key === 'then' ? inner : bound(inner, id, key)]));
 };
 let loops = 0;
+const EACH_INSTEAD = 'Use each {on or of, then:[{do:"click", on:"$it"}, what to do there, {do:"back"}]} instead';
 const itemAgain = async (item, step, found, index) => {
   if (!(await page().handsOn(item.id, 'dead', [item.id]).catch(() => [item.id])).length) return item.id;
   let now = [];
@@ -975,14 +976,16 @@ const logic = {
     if (!list.length && step.on) {
       await until(targetOf(step.on), step.secs || 3);
       const found = await page().hands('hrefs', targetOf(step.on));
-      if (!found.length) throw new Surprise(`${say(targetOf(step.on))} matches no links`);
+      const plain = found.length ? 0 : (await page().hands('itemsNow', targetOf(step.on)).catch(() => [])).length;
+      if (plain) throw new Surprise(`${say(targetOf(step.on))}: ${plain} matches, but none holds an address, so tabs cannot open them. ${EACH_INSTEAD}`);
+      if (!found.length) throw new Surprise(`no ${say(targetOf(step.on))} appeared${await behindDialog()}`);
       list = found;
     }
     for (const [index, each] of list.entries()) {
       const url = typeof each === 'string' ? each : each.url;
       if (!isId(url)) continue;
       const [href] = await page().handsOn(url, 'hrefs', { id: url });
-      if (!href) throw new Surprise(`${url} is not a link, so tabs cannot open it`);
+      if (!href) throw new Surprise(`${url} is not a link, so tabs cannot open it. ${EACH_INSTEAD}`);
       list[index] = typeof each === 'string' ? href : { ...each, url: href };
     }
     if (!list.length) throw new Surprise('tabs needs urls, or on = links on this page');
@@ -1570,6 +1573,18 @@ const hoverOrDrag = async (kind, id, step, context, { met, drawn }) => {
   keep(context, kind === 'drag' && !onto ? { kind: 'end' } : drawn || step.at ? { kind: 'end' } : met && { ...met, kind, onto });
   return kind === 'drag' ? undefined : page().handsOn(id, 'quietAfter', mutations).catch(() => {});
 };
+const pickRadio = async (step, context) => {
+  const target = targetOf(step.on);
+  const found = await (target?.id ? page().handsOn(target.id, 'radioIn', target, step.text) : page().hands('radioIn', target, step.text)).catch(() => null);
+  if (!found) return false;
+  if (found.id) await one({ do: 'check', on: found.id }, context);
+  else {
+    const why = `${found.many ? 'several radio buttons match' : 'no option'} ${J(step.text)} in ${say(target)}. Options: ${found.names.join(' | ')}`;
+    if (!step.maybe) throw new Surprise(why);
+    context.log.push(`skipped: ${why}`);
+  }
+  return true;
+};
 const pickIn = async (id, step, context, { met, bad }) => {
   const chosen = extra => [].concat(step.text).forEach(text => keep(context, met && { ...met, kind: 'select', text: keptText(met, text), ...extra }));
   try {
@@ -1720,11 +1735,14 @@ const one = async (step, context) => {
   }
   if (kind === 'type' && !step.on) step = await intoHeld(step, context, allChosen);
   if (!step) return;
+  if (kind === 'select' && (await pickRadio(step, context))) return;
   const wanted = wantedFor(kind, step.on);
   let id;
   try {
     id = await resolve(wanted, context, { ...step, idle: kind === 'read' });
+    if (kind === 'select' && !isId(step.on) && (await pickRadio(step, context))) return;
   } catch (error) {
+    if (kind === 'select' && !isId(step.on) && (await pickRadio(step, context))) return;
     if (kind !== 'read' || !error.choices?.length) throw error;
     return readChoices(step, context, error);
   }
@@ -1898,7 +1916,7 @@ const act = async (kind, id, step, context, bad, met) => {
   if (context.open.slipped && context.next && !QUIET.test(context.next.do) && !after.moved && !after.sent.length) throw Object.assign(new Surprise(`the click on ${say(targetOf(step.on))} may have missed, and the next step would change something. Check on the screen whether it did its work`), { delivered: true });
   if (state && !state.once && !after.moved) {
     const now = await page().handsOn(id, 'tick', id).catch(() => null);
-    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? ': the page itself cancelled the click' : ''}`), { delivered: true });
+    if (now && now.on === state.on && !(after.changed && state.opens)) throw Object.assign(new Surprise(`the click reached ${say(targetOf(step.on))} but it stayed ${state.on ? 'on' : 'off'}${(await page().handsOn(id, 'wasCancelled').catch(() => false)) ? ': the page itself cancelled the click' : (await page().handsOn(id, 'wasRedrawn').catch(() => false)) ? `: the page redrew it on the click and left it ${state.on ? 'on' : 'off'}, so another click is likely to do the same. Look for another way to set it` : ''}`), { delivered: true });
   } else if (!text && !context.touched.has(id) && !after.changed && !after.sent.length && !after.downloads.length) {
     if (FULL.test(known.get(id)?.name || targetOf(step.on)?.text || '')) return void context.log.push('fullscreen did not start: the browser allows it only for the tab in front. The page works the same without it');
     context.log.push('a click had no visible effect');
@@ -1978,8 +1996,10 @@ const answerBox = async (step, context) => {
     box = await openBox();
   }
   if (!box) {
-    if (step.maybe) return void context.log.push('no box of the browser opened, so there was none to answer');
-    throw new Surprise('no box of the browser (alert, confirm, prompt) opened. For a dialog the page draws itself, click its button');
+    const own = await page().hands('openDialog').catch(() => null);
+    const drawn = own && `the page drew its own dialog${own.title ? ` ${J(own.title)}` : ''}${own.buttons.length ? ` (buttons: ${own.buttons.join(', ')})` : ''}, which this step cannot answer: click its button`;
+    if (step.maybe) return void context.log.push(`no box of the browser opened, so there was none to answer${drawn ? `; ${drawn}` : ''}`);
+    throw new Surprise(`no box of the browser (alert, confirm, prompt) opened${drawn ? `; ${drawn}` : '. For a dialog the page draws itself, click its button'}`);
   }
   const said = `${box.type}${box.message ? ` "${oneLine(box.message)}"` : ''}`;
   const words = typeof step.see === 'object' ? step.see.text : step.see;

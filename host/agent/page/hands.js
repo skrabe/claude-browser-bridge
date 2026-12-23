@@ -153,6 +153,7 @@
   let pressedPath = new WeakSet();
   let cancelled = false;
   const wasCancelled = () => cancelled;
+  const wasRedrawn = () => !!pressed && !pressed.deref()?.isConnected;
   const nearWords = node => {
     const start = node.closest?.(CONTROL_SELECTOR) || node;
     let around = start;
@@ -1897,7 +1898,11 @@
     const stacked = rows.length > 1 && rows.every((row, index) => row.tagName === rows[0].tagName && (!index || row.getBoundingClientRect().top >= rows[index - 1].getBoundingClientRect().bottom - 2));
     return stacked ? rows : [];
   };
-  const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id)).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
+  const redrawn = () => {
+    const old = new Set([...before].filter(element => !element.isConnected && !element.matches('[role=option]')).map(element => `${element.tagName} ${clean(element.textContent)}`));
+    return element => old.has(`${element.tagName} ${clean(element.textContent)}`);
+  };
+  const optionNames = id => (items => (optionRows(items).length ? optionRows(items) : items))(optionItems(id).filter((same => element => !same(element))(redrawn()))).map(element => clip(clean(element.innerText), 60)).slice(0, 25);
   const option = (wanted, id, early) => {
     const items = optionItems(id).filter(element => element.matches(OPTION) || element.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio]').length < 2);
     const search = elements => matchOption(elements.map(element => ({ element, role: kindOf(element) || roleOf(element) || 'option', name: clip(clean(element.innerText), 200) })), wanted, item => item.name);
@@ -1916,6 +1921,41 @@
       element = alive(id);
     } catch {}
     return !!element?.matches('input:not([readonly]),textarea:not([readonly])') || !!document.activeElement?.matches('input:not([readonly]),textarea:not([readonly]),[contenteditable=true]');
+  };
+  const heldByCursor = id => {
+    const field = deepActive();
+    const own = field?.matches('input:not([readonly]),textarea:not([readonly])') ? field : fieldIn(alive(id));
+    return own && own === field && !isSecret(own) ? clip(clean(own.value), 80) : '';
+  };
+  const radioIn = (target, wanted) => {
+    const radios = controls().filter(item => item.role === 'radio');
+    if (!radios.length) return null;
+    const holder = item => item.element.closest('[role=radiogroup],fieldset') || item.element.parentElement?.parentElement;
+    const together = item => radios.filter(other => (item.element.name ? other.element.name === item.element.name && other.element.form === item.element.form : !other.element.name && holder(other) === holder(item)));
+    const groups = new Map();
+    for (const item of radios) if (![...groups.values()].flat().includes(item)) groups.set(item, together(item));
+    const bare = text => low(text || '').replace(/[\s:*]+$/, '');
+    let found = [...groups.values()];
+    if (target.id) {
+      const element = alive(target.id);
+      if (roleOf(element) !== 'radio' && !element.matches('fieldset,[role=radiogroup],[role=group]')) return null;
+      found = found.filter(members => members.some(item => item.element === element || element.contains(item.element)));
+    } else {
+      if (target.css != null || target.text == null || (target.role && !/^(radio|radiogroup|group|fieldset)$/.test(target.role))) return null;
+      if (target.in) {
+        const inside = scopeFor(target.in);
+        found = found.filter(members => inside(members[0].element));
+      }
+      if (target.near) found = found.filter(members => closeness(members[0].element, low(target.near)));
+      const named = members => bare(T.groupLabel(members[0].element) || groupQuestion(members[0].element, members.map(item => item.element))) === bare(target.text);
+      const own = target.role === 'radio' ? found.filter(members => members.some(item => low(item.name) === low(target.text))) : [];
+      if (!own.length && controls().some(item => item.role !== 'radio' && (isField(item) || /^(select|combobox)$/.test(item.role)) && bare(item.name) === bare(target.text))) return null;
+      found = own.length ? own : found.filter(named);
+    }
+    if (found.length !== 1) return null;
+    const [members] = found;
+    const fits = matchOption(members, String(wanted), item => clean(item.name || item.element.value));
+    return fits.length === 1 ? { id: idOf(fits[0]) } : { names: members.map(item => clip(clean(item.name || item.element.value), 60)), many: fits.length };
   };
   const choiceMarked = (optionId, wanted, fresh) => {
     let element;
@@ -2977,6 +3017,13 @@
     const read = name => (element.hasAttribute('aria-value' + name) ? Number(element.getAttribute('aria-value' + name)) : null);
     return { now: read('now'), min: read('min'), max: read('max'), text: element.getAttribute('aria-valuetext') || '' };
   };
+  const edgeOf = (id, word) => {
+    const element = alive(id);
+    const end = /^\s*(max|min)(imum)?\s*$/i.exec(word)?.[1].toLowerCase();
+    const native = element.tagName === 'INPUT' && element.type === 'range';
+    if (!end || (!native && roleOf(element) !== 'slider')) return '';
+    return element.getAttribute(native ? end : 'aria-value' + end) || (native ? { min: '0', max: '100' }[end] : '');
+  };
   const inputKind = id => {
     const element = alive(id);
     if (element.tagName !== 'INPUT' && (roleOf(element) === 'slider' || (roleOf(element) === 'spinbutton' && !element.isContentEditable && !element.querySelector('input')))) return { kind: 'dial' };
@@ -2985,7 +3032,7 @@
   };
 
   globalThis.pageHands = {
-    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, wasCancelled, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
+    choiceMarked, optionsShown, successor, rawOf, holdings, opensRecord, wasCancelled, wasRedrawn, radioIn, heldByCursor, edgeOf, holdStill, putBack, closestText, openDialog, isPlace, itemsNow, opening, inField, keyTarget, center, isFrame, screenText: pageText, guarded, botCheck, checkBoxShown, presses: id => (hearAround(id), presses), tapsSince, traffic, birth, aim, aimText, scrollPlan, blank, busy, changes: () => reader.mutations(), animating, spinning, activity: id => (hearAround(id), activity),
     born: id => alive(id).ownerDocument.defaultView?.performance.timeOrigin ?? -1, slideValue, fieldCounts, ready, isOpen, isText, neighbours, forceClick, newBehind, bless: id => T.bless(id), dragStarts: id => (hearAround(id), dragStarts), dropSpot, standing, refresh, strayed, cellCount, intoCell, cellText, pathInside,
     unsent, timeParts, popupDue, frameIn, turnOffered, underList, noticeOver, holdRow: id => reader.holdRow(alive(id)), settleRow: () => reader.settleRow(), editorOpened: id => editorOver(alive(id)),
     calendarOpen, calendarStep, datesIn, dateField, printsAsked, dateParts, momentIn, partShown, caretToEnd, holder, editorOf, handOver, face, editorText, dialOf, isDrawn, isNativeSelect, inputKind, isPicked, typedOk, stillHolds, recipe, nowShows, watchUser, stopWatching, dialogTitle, stateKey, mainText, hrefs, pick, atPoint, similar, sees, problems, fields, 
