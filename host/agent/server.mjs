@@ -668,11 +668,27 @@ const recordSent = (context, sent) => {
   }
 };
 
-const bound = (value, id) => {
-  if (typeof value === 'string') return value.replace(/\$it(?!\w)/g, id);
+const bound = (value, id, place) => {
+  if (typeof value === 'string') return value.replace(/\$it(?!\w)/g, () => (place === 'code' ? quoted(id) : id));
   if (Array.isArray(value)) return value.map(each => bound(each, id));
+  if (value?.do === 'read' && !value.as) value = { ...value, as: !value.on ? 'changes' : /^\$it$/.test(value.on) ? 'each item' : say(targetOf(readTarget(value))) };
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, value.do === 'each' && key === 'then' ? inner : bound(inner, id)]));
+  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, value.do === 'each' && key === 'then' ? inner : bound(inner, id, key)]));
+};
+let loops = 0;
+const itemAgain = async (item, step, found, index) => {
+  if (!(await page().handsOn(item.id, 'dead', [item.id]).catch(() => [item.id])).length) return item.id;
+  let now = [];
+  for (const end = awake() + 4000; awake() < end; await wait(100)) {
+    halted();
+    now = await page().hands('itemsNow', targetOf(step.on)).catch(() => []);
+    const alike = list => ['name', 'text', 'row'].reduce((left, key) => (left.length > 1 ? (same => (same.length ? same : left))(left.filter(each => each[key] === item[key])) : left), list.filter(each => each.role === item.role && each.name === item.name));
+    const [fresh, before] = [alike(now), alike(found)];
+    if (fresh.length === 1) return fresh[0].id;
+    if (fresh.length && fresh.length === before.length) return fresh[before.indexOf(item)].id;
+    if (now.length === found.length && now.every((each, at) => at === index || each.name === found[at].name)) return now[index].id;
+  }
+  throw new Surprise(now.length ? 'it is no longer among the matches' : 'the list is not on this page any more. End the steps inside then with what returns to it, such as back');
 };
 const logic = {
   async if(step, context) {
@@ -696,12 +712,29 @@ const logic = {
     throw new Surprise('none of the expected cases appeared: ' + step.cases.map(each => J(each.see)).join(', '));
   },
   async each(step, context) {
-    if (!step.rows) await until(targetOf(step.on), step.secs || 2);
-    const found = step.rows || (await page().hands('ids', targetOf(step.on)));
-    const count = Math.min(found.length, step.max || 40);
-    context.log.push(`each: ${count} of ${found.length} matches`);
-    if (!count) return;
-    for (let index = 0; index < count; index++) await keepingRest(() => steps(bound(step.then, found[index]), { ...context, looping: true }), index + 1 < count ? [{ ...step, rows: found.slice(index + 1, count) }] : []);
+    if (!step.rows && !step.of) await until(targetOf(step.on), step.secs || 2);
+    const found = step.rows || (step.of ? step.of.map(each => ({ name: String(each), value: String(each) })) : await page().hands('itemsNow', targetOf(step.on)));
+    const count = Math.min(found.length, step.max || (step.of ? Infinity : 40));
+    if (!step.rows) context.log.push(step.of ? `each: ${count === found.length ? count : `${count} of ${count && found.length}`} items` : `each: ${count} of ${found.length} matches`);
+    const [total, loop] = [step.total || count, step.loop || ++loops];
+    const peers = Object.fromEntries(found.map(each => [each.id, each]));
+    for (const each of found) if (each.id && !known.has(each.id)) known.set(each.id, { ...each, peers });
+    const uses = /\$it(?!\w)/.test(J(step.then));
+    for (let index = 0; index < count; index++) {
+      const item = found[index];
+      const at = total - count + index + 1;
+      const mark = { key: `${loop}.${at}`, name: (item.name || item.text || item.id).slice(0, 60), label: item.value !== undefined, at, total };
+      const left = from => ({ ...step, rows: found.slice(from, count), max: undefined, total, loop });
+      let value = item.value ?? item.id;
+      if (item.id && uses && index) try {
+        value = await itemAgain(item, step, found, index);
+      } catch (error) {
+        error.where = { step: left(index), rest: [] };
+        error.message = forWhom([mark]) + error.message;
+        throw error;
+      }
+      await keepingRest(() => steps(bound(step.then, value).map(each => ({ ...each, item: [mark] })), context), index + 1 < count ? [left(index + 1)] : []);
+    }
   },
   async repeat(step, context) {
     const max = Math.min(step.times || step.max || 60, 500);
@@ -1276,12 +1309,12 @@ const pause = (context, error) => {
   const { step, rest = [], delivered, refused, trouble, doubt, fields } = error.where || {};
   const { watch, values, blanks } = context;
   const reload = /^(crashed|discarded|outside|restarted|off)$/.test(trouble);
-  paused.set(here().tab, { step, rest, delivered: delivered || refused, given: { ...context.given, ...context.notes }, watch, values, blanks, doubt, trouble, mine: page(), doc: page()?.doc(), url: page()?.notes.last?.url, choices: error.choices, fields: reload ? fields : null });
+  paused.set(here().tab, { step, rest, delivered: delivered || refused, given: { ...context.given, ...context.notes }, watch, values, blanks, typed: context.typed, per: context.per, doubt, trouble, mine: page(), doc: page()?.doc(), url: page()?.notes.last?.url, choices: error.choices, fields: reload ? fields : null });
 };
 const aside = async (entry, then, step, context, alone) => {
   let key = '';
   const limit = { over: false, secs: Math.min(step.secs || 60, 600), loading: true };
-  const own = { ...context, touched: new Set(), log: [], closed: [], notes: {}, given: { ...context.given, ...context.notes }, open: {}, watch: context.watch.map(each => ({ ...each, used: 0 })), looping: false, job: null, left: 0, limit, mute: true };
+  const own = { ...context, touched: new Set(), typed: new Set(), per: {}, log: [], closed: [], notes: {}, given: { ...context.given, ...context.notes }, open: {}, watch: context.watch.map(each => ({ ...each, used: 0 })), looping: false, job: null, left: 0, limit, mute: true };
   const list = then?.length ? then : null;
   const looksOnly = !list || list.every(each => LOOKS.test(each.do));
   const drop = async () => {
@@ -1662,6 +1695,7 @@ const one = async (step, context) => {
     return;
   }
   if (kind === 'read') return readAt(id, step, context, asked0);
+  if (kind === 'click' && page().notes.kept.size) context.leaves = await page().handsOn(id, 'opensRecord', id).catch(() => false);
   const met = await meet(id, context, kind);
   if (kind === 'upload') return sendFiles(id, step, context, met);
   if (kind === 'hover' || kind === 'drag') return hoverOrDrag(kind, id, step, context, { met, drawn });
@@ -1925,15 +1959,79 @@ const answerBox = async (step, context) => {
     if (!BOX.test(error.message) || context.next?.do !== 'dialog') throw error;
   }
 };
-const steps = async (list, context) => {
+const LEAVES = /^(goto|back|forward|reload|tab|tabs|js|handoff|drag)$/;
+const MEANT = /cancel|reset|undo|redo|discard|revert|restore|default|clear|close|next|prev|forward|back|new\b|add\b|abbrechen|zurück|annuler|cancelar|annulla|odustani|poništi|^press (escape|.*\+z)$/i;
+const lookKept = async () => {
+  const out = { values: {}, seen: {} };
+  for (const [frame, ids] of Map.groupBy(page().notes.kept.keys(), frameOf)) {
+    const { values, ...rest } = await page().handsOn(ids[0], 'holdings', ids);
+    Object.assign(out.values, values);
+    out.seen[frame] = rest;
+  }
+  return out;
+};
+const frameOf = id => /^(f\d+)?/.exec(id)[0];
+const elsewhere = (step, was, now) => {
+  if (!was || was.place !== now.place || was.scene !== now.scene) return true;
+  if (/^(type|form)$/.test(step?.do)) return false;
+  const changed = was.others.length === now.others.length ? was.others.filter((each, index) => each !== now.others[index]).length : Infinity;
+  return changed > (/^(select|check)$/.test(step?.do) ? 1 : 0);
+};
+const thrownAway = async (step, context) => {
+  const { notes } = page();
+  const back = now => [...notes.kept].filter(([id, { old }]) => now.values[id]?.value === old);
+  let now = await lookKept();
+  if (back(now).length) {
+    await wait(250);
+    now = await lookKept();
+  }
+  const lost = back(now);
+  const was = notes.scene;
+  notes.scene = now.seen;
+  for (const id of [...notes.kept.keys()]) if (!now.values[id]?.value) notes.kept.delete(id);
+  const name = step ? trailOf(step) : '';
+  const meant = step && (context.leaves || LEAVES.test(step.do) || (/^(click|press)$/.test(step.do) && MEANT.test(name)));
+  for (const [id, { name: field, old, typed }] of lost) {
+    notes.kept.delete(id);
+    if (meant || elsewhere(step, was?.[frameOf(id)], now.seen[frameOf(id)])) continue;
+    const shown = text => (/^[\d.,:/-]+$/.test(text) ? text : J(text.slice(0, 60)));
+    context.log.push(`${field || id} shows ${shown(old)} again${name ? ` after ${name}` : ''}; you typed ${shown(typed)}`);
+  }
+};
+const forItem = (whole, marks = []) => marks.reduce((outer, item) => {
+  const own = (outer.per[item.key] ||= { notes: {}, told: {}, per: {} });
+  const others = new Set(Object.values(outer.per).flatMap(each => Object.keys(each.notes)));
+  const given = Object.fromEntries(Object.entries({ ...outer.given, ...outer.notes }).filter(([key]) => !others.has(key)));
+  return { ...outer, looping: true, notes: own.notes, per: own.per, given, outer };
+}, whole);
+const handUp = (inner, marks = []) => {
+  for (const item of marks.toReversed()) {
+    const { outer } = inner;
+    const { told } = outer.per[item.key];
+    for (const [key, value] of Object.entries(inner.notes)) {
+      const list = [].concat(value);
+      const fresh = list.slice(told[key] || 0).map(each => (item.label ? `${item.name}: ${each}` : each));
+      if (fresh.length) outer.notes[key] = [].concat(outer.notes[key] ?? [], fresh);
+      told[key] = list.length;
+    }
+    inner = outer;
+  }
+};
+const forWhom = (marks = []) => marks.map(({ name, at, total }) => `for ${J(name)} (${at} of ${total}; resume:"skip" leaves it out): `).join('');
+const sameItem = (step, marks) => marks.every((item, index) => step.item?.[index]?.key === item.key);
+const steps = async (list, whole) => {
+  if (whole.top && page()?.notes.kept.size) await thrownAway(null, whole).catch(() => {});
   for (let index = 0; index < list.length; index++) {
-    if (context.limit?.over) throw new Surprise('out of time');
+    if (whole.limit?.over) throw new Surprise('out of time');
     let step = list[index];
+    const { item } = step;
+    const context = forItem(whole, item);
     try {
       halted();
-      if (!step.routine && !step.ready && /\{\{/.test(J(step))) step = { ...insert(step, context), ready: true };
+      if (!step.routine && !step.ready && /\{\{/.test(J(step))) step = { ...insert(step, context), ready: true, item };
     } catch (error) {
       error.where = { step, rest: list.slice(index + 1), refused: !!error.halted };
+      error.message = forWhom(item) + error.message;
       throw error;
     }
     const inner = { ...context, top: false, left: list.length - index - 1, next: list[index + 1], routine: step.routine };
@@ -1987,7 +2085,14 @@ const steps = async (list, context) => {
         const text = step.do === 'select' ? await page().hands('screenText').catch(() => null) : last.text;
         await answersLate(async () => (await page().hands('screenText')) !== text, last, 1100);
       }
+      if (page()?.notes.kept.size && here().tab === home && !/^(read|expect|scroll|hover)$/.test(step.do)) await thrownAway(step, inner).catch(() => {});
     } catch (error) {
+      handUp(context, item);
+      if (item) {
+        error.message = forWhom(item) + error.message;
+        const within = each => (each.item === item ? each : { ...each, item: [...item, ...(each.item || [])] });
+        if (error.where) Object.assign(error.where, { step: within(error.where.step), rest: error.where.rest.map(within) });
+      }
       if (error.where) {
         error.where.rest.push(...list.slice(error.where.interrupted ? index : index + 1));
         error.where.interrupted = false;
@@ -2000,6 +2105,7 @@ const steps = async (list, context) => {
       error.where = { step, rest: [], delivered: true };
       throw error;
     });
+    handUp(context, item);
     context.count.done++;
     if (QUIET.test(step.do) || index === list.length - 1) await stillTyped(context);
     if (here().tab === home) remember(step, before);
@@ -2034,7 +2140,7 @@ const fromRoutine = async (id, values) => {
   const list = unroll(routine, values).map(step => ({ ...step, routine: routine.name, ...(step.on ? { on: { ...step.on, ...(/\{/.test(step.on.text || '') ? {} : { strict: true }), ...(step.of ? { of: step.of } : {}) } } : {}) }));
   return { blanks, list: [...(away ? [{ do: 'goto', url: routine.start, routine: routine.name }] : []), ...list] };
 };
-const plainly = step => step && JSON.parse(J(step, (key, value) => (/^(routine|strict|page|dialog|of|unseen|ready)$/.test(key) ? undefined : value)));
+const plainly = step => step && JSON.parse(J(step, (key, value) => (/^(routine|strict|page|dialog|unseen|ready|item|rows|total|loop)$/.test(key) || (key === 'of' && !Array.isArray(value)) ? undefined : value)));
 const trailOf = step => {
   if (step.do === 'handoff') return 'the user: ' + step.ask;
   const target = step.on ? targetOf(step.on) : null;
@@ -2086,6 +2192,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   const opening = [];
   const { lesson } = task();
   let kept = {};
+  let carried = {};
   let { list: ready = [], blanks = {} } = routine ? await fromRoutine(routine, values) : {};
   let list = [...ready, ...tidy(given, opening)];
   watch &&= watch.map(each => ({ ...each, see: conditionOf(each.see), then: tidy(each.then, opening) }));
@@ -2118,10 +2225,17 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
     }
     const refill = old.fields?.refill || [];
     if (refill.length) opening.push(`filled ${refill.length} fields again`);
-    list = [...list, ...refill.map(each => ({ ...each, ready: true })), ...(repeat ? [old.step] : []), ...old.rest];
+    let { rest } = old;
+    if (resume === 'skip' && old.step?.item) {
+      const next = rest.findIndex(each => !sameItem(each, old.step.item));
+      rest = next < 0 ? [] : rest.slice(next);
+      opening.push(`left out the rest for ${J(old.step.item.at(-1).name)}`);
+    }
+    list = [...list, ...refill.map(each => ({ ...each, ready: true })), ...(repeat ? [old.step] : []), ...rest];
     paused.delete(key);
     watch ??= old.watch;
     kept = old.given;
+    carried = old;
     values = { ...old.values, ...values };
     blanks = { ...old.blanks, ...blanks };
     if (lesson) Object.assign(lesson.values, Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === 'string')));
@@ -2130,7 +2244,7 @@ const runPlan = async ({ steps: given = [], resume, watch, again, tab, see, rout
   if (!list.length) throw new Error('give steps, a routine or resume');
   if (!paused.get(here().tab)?.doubt) paused.delete(here().tab);
   if (lesson) lesson.calls++;
-  const context = { top: true, touched: new Set(), watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
+  const context = { top: true, touched: new Set(), typed: carried.typed || new Set(), per: carried.per || {}, watch: (watch || []).map(each => ({ ...each, used: 0 })), log: opening, closed: [], notes: {}, given: kept, reads: new Set([...J(list).matchAll(/"as":"([^"]+)"/g)].map(match => match[1])), open: {}, sent: new Map(), count: (job.count = { done: 0 }), left: 0, job, marks: [], images: [], again, values, blanks };
   here().marks = context.marks;
   let head;
   let plain = false;
