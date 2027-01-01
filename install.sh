@@ -22,38 +22,14 @@ EOF
 chmod +x "$WRAP"
 
 # 2) native-messaging manifest, installed for every Chromium browser found
-MANIFEST_JSON=$(cat <<EOF
-{
-  "name": "com.claude.browserbridge",
-  "description": "Claude Browser Bridge native host",
-  "path": "$WRAP",
-  "type": "stdio",
-  "allowed_origins": ["chrome-extension://$EXT_ID/"]
-}
+"$NODE" --input-type=module - "$DIR" "$EXT_ID" <<'EOF'
+import { pathToFileURL } from 'node:url';
+const [root, extId] = process.argv.slice(2);
+const { detectedBrowsers, manifestDirs, manifestFile, writeManifest } = await import(pathToFileURL(`${root}/host/native-hosts.mjs`));
+const browsers = detectedBrowsers();
+if (!browsers.length) { console.log('no Chromium-family browser found'); process.exit(1); }
+for (const dir of manifestDirs(browsers)) { writeManifest(dir, { root, extId }); console.log('installed manifest ->', manifestFile(dir)); }
 EOF
-)
-
-# Detected by structure, not by name — every Chromium fork (Chrome, Brave, Arc, Aside, …)
-# reads manifests ONLY from its own user-data dir. A qualifying dir has run at least once
-# (Local State), owns a real profile (Default / "Profile N"), and has the native-messaging
-# surface (NativeMessagingHosts, created by Chromium on first run). Electron apps and
-# Firefox fail these checks. Mirrors isUserDataDir() in host/setup.mjs.
-CONFIG_ROOT="$HOME/Library/Application Support"
-[ "$(uname)" = "Linux" ] && CONFIG_ROOT="$HOME/.config"
-
-FOUND=0
-for base in "$CONFIG_ROOT"/*/ "$CONFIG_ROOT"/*/*/ ; do
-  base="${base%/}"
-  [ -f "$base/Local State" ] || continue
-  [ -d "$base/NativeMessagingHosts" ] || continue
-  if [ ! -d "$base/Default" ]; then
-    ls -d "$base"/Profile\ * >/dev/null 2>&1 || continue
-  fi
-  printf '%s\n' "$MANIFEST_JSON" > "$base/NativeMessagingHosts/com.claude.browserbridge.json"
-  echo "installed manifest -> $base/NativeMessagingHosts/com.claude.browserbridge.json"
-  FOUND=$((FOUND+1))
-done
-if [ "$FOUND" -eq 0 ]; then echo "no Chromium-family browser found"; exit 1; fi
 
 echo
 echo "Done. Now register the MCP server with Claude Code:"

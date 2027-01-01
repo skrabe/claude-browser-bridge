@@ -72,7 +72,7 @@ command = "node"
 args = ["/path/to/claude-browser-bridge/host/bridge.mjs"]
 ```
 
-**Needs** macOS or Linux, Node 20.11 or newer, and a Chromium browser, version 125 or newer (Chrome, Brave, Edge, Chromium, Arc and others). The installer finds every one on the machine.
+**Needs** macOS or Linux, Node 20.11 or newer, and a Chromium browser, version 125 or newer (Chrome, Brave, Edge, Chromium, Arc and others). The installer finds every one on the machine, and one you add later is registered by itself.
 
 A global install turns off the built-in Claude in Chrome, in the CLI and in the desktop app, so there is one browser tool. `--scope project` does that for one project only. Uninstalling turns back on what the installer turned off.
 
