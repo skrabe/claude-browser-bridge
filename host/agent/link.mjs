@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
+import { restoreManifests } from '../native-hosts.mjs';
 import { pack, reader, running, SOCKET } from './wire.mjs';
 
 const TICK = 200;
 const PATIENCE = 8000;
+const RESTORED_PATIENCE = 20_000;
 export { wait };
 export const coded = (code, text, more = {}) => Object.assign(new Error(text), { code }, more);
 
@@ -112,6 +114,7 @@ export function connect({ name = 'agent' } = {}) {
   const open = async once => {
     let began = awake();
     let known = browser;
+    const patience = !once && restoreManifests() ? RESTORED_PATIENCE : 0;
     for (;;) {
       try {
         const made = await plug();
@@ -139,7 +142,7 @@ export function connect({ name = 'agent' } = {}) {
         if (once || /^(off|old)$/.test(error.code)) throw error;
         const waited = awake() - began;
         const alive = known && running(known);
-        if (waited > (known && !alive ? 4500 : PATIENCE) || (known === null && waited > 5000)) {
+        if (waited > patience && (waited > (known && !alive ? 4500 : PATIENCE) || (known === null && waited > 5000))) {
           throw coded('off', known && !alive ? 'the browser was closed' : alive ? 'the browser runs, but its extension does not answer (it may be switched off or reloading)' : 'no browser is connected: it is not running, or its extension is switched off');
         }
         await wait(120);

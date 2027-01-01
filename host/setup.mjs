@@ -17,13 +17,12 @@ import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { detectedBrowsers, manifestDirs, manifestFile, STATE, writeManifest } from './native-hosts.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'); // repo root
 const CLAUDE_JSON = path.join(HOME, '.claude.json');
-const STATE = path.join(HOME, '.claude-browser-bridge', 'install-state.json');
 const SOCK = `/tmp/claude-browser-bridge-${os.userInfo().username}.sock`;
-const NH_NAME = 'com.claude.browserbridge';
 // Claude Desktop launches Code sessions with its own names in deniedMcpServers and folds `-` into
 // `_`, so `claude-browser` collided with its reserved `claude_browser` and was silently dropped a few
 // seconds into every desktop session. Keep this name clear of anything Claude-branded.
@@ -178,34 +177,6 @@ function extensionId() {
   let id = ''; for (let i = 0; i < 16; i++) id += String.fromCharCode(97 + (h[i] >> 4)) + String.fromCharCode(97 + (h[i] & 0xf));
   return id;
 }
-// Detect every Chromium-family browser on this machine by structure, not by name — a
-// hardcoded list silently breaks on each new fork (Arc, Aside, Helium, …), and each fork
-// reads native-messaging manifests ONLY from its own user-data dir. A qualifying dir
-// (≤2 levels under the platform config root) has all three Chromium runtime artifacts:
-//   Local State           — the browser has actually run here
-//   Default / "Profile N"  — a real user profile (Electron apps fail this or the next)
-//   NativeMessagingHosts  — the native-messaging surface, created by Chromium on first run
-// Firefox fails the first (and uses a different manifest schema anyway); phantom dirs that
-// other installers created just to drop a manifest into fail all three.
-function isUserDataDir(d) {
-  try {
-    if (!fs.statSync(path.join(d, 'Local State')).isFile()) return false;
-    if (!fs.statSync(path.join(d, 'NativeMessagingHosts')).isDirectory()) return false;
-    if (fs.existsSync(path.join(d, 'Default'))) return true;
-    return fs.readdirSync(d).some(n => /^Profile \d+$/.test(n));
-  } catch { return false; }
-}
-function detectedBrowsers() {
-  const root = process.platform === 'darwin'
-    ? path.join(HOME, 'Library', 'Application Support')
-    : path.join(HOME, '.config');
-  const subdirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => path.join(d, e.name)); } catch { return []; } };
-  const found = [];
-  for (const d1 of subdirs(root))
-    for (const c of [d1, ...subdirs(d1)])
-      if (isUserDataDir(c)) found.push(path.relative(HOME, c));
-  return found.sort();
-}
 const log = (...a) => console.error('[bridge]', ...a);
 function needNode() {
   const [major, minor] = process.versions.node.split('.').map(Number);
@@ -248,13 +219,9 @@ function install(opts) {
   fs.writeFileSync(wrap, `#!/bin/sh\nexec "${node}" "${path.join(ROOT, 'host', 'bridge.mjs')}" --native-host\n`);
   fs.chmodSync(wrap, 0o755);
 
-  // 2) native-messaging manifest per browser (detection guarantees NativeMessagingHosts exists)
-  const manifest = { name: NH_NAME, description: 'Claude Browser Bridge native host', path: wrap, type: 'stdio', allowed_origins: [`chrome-extension://${extId}/`] };
-  const wroteBrowsers = [];
-  for (const b of browsers) {
-    fs.writeFileSync(path.join(HOME, b, 'NativeMessagingHosts', NH_NAME + '.json'), JSON.stringify(manifest, null, 2) + '\n');
-    wroteBrowsers.push(b);
-  }
+  // 2) native-messaging manifest per browser
+  const wroteBrowsers = manifestDirs(browsers);
+  for (const b of wroteBrowsers) writeManifest(b, { extId, root: ROOT });
 
   // 3) MCP registration, replacing any entry under a legacy name in the same file
   const mcpEntry = { type: 'stdio', command: node, args: [path.join(ROOT, 'host', 'bridge.mjs')], env: {} };
@@ -338,9 +305,8 @@ function uninstall() {
   const state = readJSON(STATE, null);
   if (!state) { log('no install state found; nothing to uninstall'); return; }
   // native host manifests — state stores home-relative dirs; pre-0.10.2 states stored keys
-  for (const b of state.browsers || []) {
-    const f = path.join(HOME, LEGACY_STATE_DIRS[b] || b, 'NativeMessagingHosts', NH_NAME + '.json');
-    try { fs.unlinkSync(f); } catch {}
+  for (const b of manifestDirs([...(state.browsers || []).map(b => LEGACY_STATE_DIRS[b] || b), ...detectedBrowsers()])) {
+    try { fs.unlinkSync(manifestFile(b)); } catch {}
   }
   // MCP entry, under whichever name this or an older install used
   const mcpFile = state.scope === 'global' ? CLAUDE_JSON : path.join(state.project, '.mcp.json');
@@ -395,7 +361,10 @@ function status() {
   if (hasDesktopApp()) log('desktop chrome:', readJSON(DESKTOP_CONFIG).preferences?.[DESKTOP_PREF] === false ? 'off' : 'on');
   log('extension id :', extensionId());
   log('socket       :', fs.existsSync(SOCK) ? 'present' : 'absent');
-  log('browsers found:', detectedBrowsers().join(', ') || 'none');
+  const browsers = detectedBrowsers();
+  log('browsers found:', browsers.join(', ') || 'none');
+  const missing = state ? manifestDirs(browsers).filter(dir => !fs.existsSync(manifestFile(dir))) : [];
+  if (missing.length) log('not registered:', missing.join(', '), '(run install again)');
 }
 
 // Link the skill directory into place rather than copying it, so a `git pull` of the bridge updates
